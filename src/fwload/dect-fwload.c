@@ -307,11 +307,54 @@ static int read_factory(const char *path, off_t offset, uint8_t *buf, size_t *le
 	return 0;
 }
 
+/*
+ * --factory-offset auto: read the whole partition and take the one factory
+ * block in it (fwi_factory_find). None or more than one is an error: the
+ * offset must then be given.
+ */
+#define FACTORY_SCAN_MAX (4u << 20)
+
+static int find_factory(const char *path, off_t *offset)
+{
+	uint8_t *buf = malloc(FACTORY_SCAN_MAX);
+	size_t len = 0, at = 0, n;
+	ssize_t r;
+	int fd;
+
+	if (!buf)
+		return -ENOMEM;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		free(buf);
+		return -errno;
+	}
+	while (len < FACTORY_SCAN_MAX &&
+	       (r = read(fd, buf + len, FACTORY_SCAN_MAX - len)) > 0)
+		len += (size_t)r;
+	close(fd);
+	n = fwi_factory_find(buf, len, &at);
+	free(buf);
+	if (n == 0) {
+		fprintf(stderr, "no factory DECT block in %s (%zu bytes searched): "
+			"give the partition and offset (UCI factory_mtd, factory_offset)\n",
+			path, len);
+		return -ENOENT;
+	}
+	if (n > 1) {
+		fprintf(stderr, "%zu candidate factory DECT blocks in %s: "
+			"give the offset (UCI factory_offset)\n", n, path);
+		return -ENOENT;
+	}
+	fprintf(stderr, "factory block found in %s at 0x%zx\n", path, at);
+	*offset = (off_t)at;
+	return 0;
+}
+
 static void usage(void)
 {
 	fprintf(stderr,
 		"usage: dect-fwload --uart DEV {--dect-dev /dev/dect0 | --dect-fd N} "
-		"--first FILE.hex --second FILE.hex [--factory-mtd DEV --factory-offset N]\n"
+		"--first FILE.hex --second FILE.hex [--factory-mtd DEV --factory-offset N|auto]\n"
 		"                   [--mode 0x105] [--listen SECONDS] [--no-strap]\n"
 		"                   [--rfpi HEX10] [--fpga FILE.bit [--fpga-delay MS]] [-v]\n"
 		"       dect-fwload --probe DEV [BAUD]\n");
@@ -404,6 +447,7 @@ int main(int argc, char **argv)
 	unsigned fpga_delay_ms = 2000;
 	int dect_fd_arg = -1;	/* inherited, e.g. from dect-pcmcap -e */
 	off_t factory_off = 0;
+	int factory_auto = 0;
 	int no_strap = 0, have_rfpi = 0;
 	uint8_t rfpi[5];
 	uint8_t factory[FWI_FACTORY_MAX];
@@ -425,8 +469,12 @@ int main(int argc, char **argv)
 			mode = (unsigned)strtoul(argv[++i], NULL, 0);
 		else if (!strcmp(argv[i], "--factory-mtd") && i + 1 < argc)
 			factory_mtd = argv[++i];
-		else if (!strcmp(argv[i], "--factory-offset") && i + 1 < argc)
-			factory_off = (off_t)strtoul(argv[++i], NULL, 0);
+		else if (!strcmp(argv[i], "--factory-offset") && i + 1 < argc) {
+			if (!strcmp(argv[++i], "auto"))
+				factory_auto = 1;
+			else
+				factory_off = (off_t)strtoul(argv[i], NULL, 0);
+		}
 		else if (!strcmp(argv[i], "--listen") && i + 1 < argc)
 			listen_s = (unsigned)strtoul(argv[++i], NULL, 0);
 		else if (!strcmp(argv[i], "--fpga") && i + 1 < argc)
@@ -476,6 +524,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "firmware files are not valid Intel HEX\n");
 		return 1;
 	}
+	if (factory_mtd && factory_auto && find_factory(factory_mtd, &factory_off))
+		return 1;
 	if (factory_mtd && read_factory(factory_mtd, factory_off, factory, &factory_len)) {
 		fprintf(stderr, "cannot read the factory DECT block from %s\n", factory_mtd);
 		return 1;

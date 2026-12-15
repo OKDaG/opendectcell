@@ -36,6 +36,9 @@ script refuses a build it does not know unless the UCI option
 2. Reads the factory DECT block from a flash partition when `--factory-mtd`
    and `--factory-offset` are given (`read_factory()`: a four-byte header,
    then a list of tag-length-value entries holding RFPI and calibration).
+   `--factory-offset auto` first searches the whole partition for the one
+   such block (`find_factory()`, `fwi_factory_find()`: the header, a TLV list
+   that fills its length, tag 1 with 5 bytes); none or several is an error.
 3. Patches the STUB image (`fwi_patch()`): replaces matching entries in its
    patch area with the factory block, fills the RFPI placeholder from the MAC
    address if needed, sets the mode byte (`--mode`), or sets the RFPI
@@ -61,7 +64,7 @@ held. SIGINT, SIGTERM and SIGPIPE release the reset before exit.
 ```
 dect-fwload --uart DEV {--dect-dev /dev/dect0 | --dect-fd N}
             --first FILE.hex --second FILE.hex
-            [--factory-mtd DEV --factory-offset N] [--mode 0x105]
+            [--factory-mtd DEV --factory-offset N|auto] [--mode 0x105]
             [--listen SECONDS] [--no-strap] [--rfpi HEX10]
             [--fpga FILE.bit [--fpga-delay MS]] [-v]
 dect-fwload --probe DEV [BAUD]       open the port and report what arrives
