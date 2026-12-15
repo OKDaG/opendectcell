@@ -12,9 +12,11 @@
 #   firmware.sh install ROLE FILE       FILE: /var/run/opendectcell-ui/opendectcell-fw-upload.*
 #   firmware.sh delete ROLE
 #
-# ROLE is `first` or `second`. The name a file gets comes from the board
-# profile (or the uci options first/second, as the init script reads them),
-# never from the caller, so nothing the browser sends picks a path.
+# ROLE is `first` or `second`, and `fpga` on a board whose profile names an
+# FPGA bitstream (the 7490: fpga, fpga_pots, fpga_isdn; uci option fpga picks
+# pots, isdn or off, as the init script reads it). The name a file gets comes
+# from the board profile (or the uci options first/second), never from the
+# caller, so nothing the browser sends picks a path.
 # state: ok (the build the profile pins, or a known build under its own
 # name), mismatch (not the build the profile pins), unknown (no pin, and not
 # a build openDECTcell knows), wrongname (a known build under another build's
@@ -51,6 +53,11 @@ fw_firstlevel=dectfw_firstlevel_441_slow.hex
 fw_secondlevel=dectfw_secondlevel_441-07.56.hex
 fw_firstlevel_sha256=
 fw_secondlevel_sha256=
+fpga=
+fpga_pots=
+fpga_pots_sha256=
+fpga_isdn=
+fpga_isdn_sha256=
 
 die() {
 	printf '{"error":"%s"}\n' "$1"
@@ -84,11 +91,22 @@ pin_second=$fw_secondlevel_sha256
 [ "$first" = "$fw_firstlevel" ] || pin_first=
 [ "$second" = "$fw_secondlevel" ] || pin_second=
 
+# the FPGA bitstream the init script would load (none: no fpga row)
+uci_get fpgav fpga 'a-z' "$fpga"
+case "$fpgav" in
+pots) fpga_name=$fpga_pots; pin_fpga=$fpga_pots_sha256 ;;
+isdn) fpga_name=$fpga_isdn; pin_fpga=$fpga_isdn_sha256 ;;
+*) fpga_name=; pin_fpga= ;;
+esac
+
 role_name() {
 	case "$1" in
 	first)  name=$first;  pin=$pin_first ;;
 	second) name=$second; pin=$pin_second ;;
-	*) die "role must be first or second" ;;
+	fpga)
+		[ -n "$fpga_name" ] || die "this box loads no FPGA bitstream"
+		name=$fpga_name; pin=$pin_fpga ;;
+	*) die "role must be first, second or fpga" ;;
 	esac
 }
 
@@ -142,9 +160,10 @@ status_of() {
 }
 
 cmd_status() {
-	printf '{"board":"%s","dir":"%s","unverified":%s,"files":[%s,%s]}\n' \
+	printf '{"board":"%s","dir":"%s","unverified":%s,"files":[%s,%s%s]}\n' \
 		"$board" "$dir" "$([ "$unverified" = 1 ] && echo true || echo false)" \
-		"$(status_of first)" "$(status_of second)"
+		"$(status_of first)" "$(status_of second)" \
+		"${fpga_name:+,$(status_of fpga)}"
 }
 
 cmd_install() {
@@ -165,6 +184,11 @@ cmd_install() {
 	st=$(judge "$sum" "$pin" "$name")
 	if [ "$st" != ok ] && [ "$unverified" != 1 ]; then
 		rm -f "$src"
+		# the other line type's bitstream: say which one the box wants
+		case "$role:$(name_of "$sum")" in
+		fpga:?*.bit)
+			die "this is the bitstream $(name_of "$sum"), but this box is set to load $name (option fpga in /etc/config/opendectcell: pots or isdn)" ;;
+		esac
 		if [ "$st" = mismatch ]; then
 			die "this is not the firmware build $name this box needs (expected SHA-256 $pin, got $sum); extract it with tools/dect-fw-extract.py from the FRITZ!OS version in docs/firmware-sourcing.md"
 		fi
