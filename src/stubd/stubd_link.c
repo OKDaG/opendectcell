@@ -404,6 +404,56 @@ void ssc_watch(struct stubd *s, const uint8_t *raw, size_t len,
 	s->ssc_w_deaths = s->sess.stats.deaths;
 }
 
+/* "WORD=VALUE" for -W; 0 if parsed and stored. */
+int pins_parse(struct stubd *s, const char *spec)
+{
+	char *end;
+	unsigned long w, v;
+
+	if (s->n_pins >= STUBD_PINS_MAX)
+		return -1;
+	w = strtoul(spec, &end, 0);
+	if (end == spec || *end != '=' || w > 63u)
+		return -1;
+	spec = end + 1;
+	v = strtoul(spec, &end, 0);
+	if (end == spec || *end || v > 0xffffu)
+		return -1;
+	s->pin_word[s->n_pins] = (uint8_t)w;
+	s->pin_val[s->n_pins] = (uint16_t)v;
+	s->n_pins++;
+	return 0;
+}
+
+/*
+ * Hold the -W words in len bytes of raw transport frames (bus order, high
+ * byte first), frame-aligned from the start. Words past the frame are left.
+ */
+void pins_apply(const struct stubd *s, uint8_t *raw, size_t len)
+{
+	size_t fb = s->slots * 2u, f;
+	unsigned int i;
+
+	if (!s->n_pins || !fb)
+		return;
+	for (f = 0; f + fb <= len; f += fb)
+		for (i = 0; i < s->n_pins; i++) {
+			if (s->pin_word[i] >= s->slots)
+				continue;
+			raw[f + 2u * s->pin_word[i]] =
+				(uint8_t)(s->pin_val[i] >> 8);
+			raw[f + 2u * s->pin_word[i] + 1u] =
+				(uint8_t)s->pin_val[i];
+		}
+}
+
+/* The driver's idle frame: all ones, idle, but for the -W words. */
+static void idle_frame(const struct stubd *s, struct ssc_pcm_tx_idle *idle)
+{
+	memset(idle, 0xff, sizeof(*idle));
+	pins_apply(s, idle->frame, s->slots * 2u);
+}
+
 /*
  * Write whole frames. On the SSC transport, the inverse of ssc_rx_fix().
  * burst: a one-off write between the driver's idle frames (probing, before
@@ -425,6 +475,8 @@ ssize_t pcm_write(struct stubd *s, const uint8_t *frames, size_t len,
 	}
 	ssc_align_tx(&s->ssc_al, s->ssc_tx_out, s->ssc_tx_t, frames, len, tail,
 		     burst);
+	if (!s->ssc_al.off)	/* only then do frames start at byte 0 */
+		pins_apply(s, s->ssc_tx_out, n);
 	w = write(s->fd, s->ssc_tx_out, n);
 	if (w > 0)
 		ssc_align_tx_commit(&s->ssc_al, s->ssc_tx_t, (size_t)w);
@@ -797,6 +849,9 @@ static int ssc_measure(struct stubd *s)
 		return -1;
 	}
 	best = (unsigned int)o;
+	if (best && s->n_pins)
+		fprintf(stderr, "ssc: lane offset %u: the -W words are held "
+			"only in the idle frame\n", best);
 	ssc_align_init(&s->ssc_al, best);
 	s->ssc_aligned = 1;
 	printf("ssc: lane bit offset %u (%u idle lanes; %u at offset %u)\n",
@@ -834,6 +889,7 @@ static int ssc_bring_up(struct stubd *s, struct dect_pcm_config *cfg,
 		return -1;
 	}
 	s->ssc = 1;
+	s->ssc_cfg = sc;
 	cfg->slots = sc.slots;
 	cfg->frames_per_block = sc.frames_per_block;
 	cfg->n_desc = sc.n_desc;
@@ -853,7 +909,7 @@ static int ssc_bring_up(struct stubd *s, struct dect_pcm_config *cfg,
 	printf("config: %.32s (uapi %u), slots %u frames %u desc %u tx\n",
 	       si->name, si->version, sc.slots, sc.frames_per_block, sc.n_desc);
 	/* What the driver sends when no frame is queued: all ones, idle. */
-	memset(&idle, 0xff, sizeof(idle));
+	idle_frame(s, &idle);
 	if (ioctl(s->fd, SSC_PCM_IOC_TX_IDLE, &idle)) {
 		perror("SSC_PCM_TX_IDLE");
 		return -1;
@@ -895,6 +951,42 @@ int bring_up(struct stubd *s, struct dect_pcm_config *cfg)
 	       cfg->n_desc);
 	for (step = 1; step <= DECT_PCM_STEP_DMA; step++) {
 		if (ioctl(s->fd, DECT_IOC_PCM_STEP, &step)) {
+			fprintf(stderr, "step %u: %s\n", step, strerror(errno));
+			return -1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Start the SSC PCM transport over with the configuration it has: step 0,
+ * CONFIG, the idle frame, steps 1 to 4. Used by the content check (-A)
+ * when the channels slipped apart; the VR9 TDM module starts them aligned
+ * when loaded with align_start=1. Frames in flight are lost.
+ */
+int ssc_restart(struct stubd *s)
+{
+	struct ssc_pcm_config sc = s->ssc_cfg;
+	struct ssc_pcm_tx_idle idle;
+	unsigned int step = SSC_PCM_STEP_OFF;
+
+	if (!s->ssc)
+		return -1;
+	if (ioctl(s->fd, SSC_PCM_IOC_STEP, &step)) {
+		perror("SSC_PCM_STEP 0");
+		return -1;
+	}
+	if (ioctl(s->fd, SSC_PCM_IOC_CONFIG, &sc)) {
+		perror("SSC_PCM_CONFIG");
+		return -1;
+	}
+	idle_frame(s, &idle);
+	if (ioctl(s->fd, SSC_PCM_IOC_TX_IDLE, &idle)) {
+		perror("SSC_PCM_TX_IDLE");
+		return -1;
+	}
+	for (step = 1; step <= SSC_PCM_STEP_DMA; step++) {
+		if (ioctl(s->fd, SSC_PCM_IOC_STEP, &step)) {
 			fprintf(stderr, "step %u: %s\n", step, strerror(errno));
 			return -1;
 		}

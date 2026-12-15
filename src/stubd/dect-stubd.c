@@ -671,6 +671,35 @@ static void loop_tick(struct stubd *s, uint64_t now)
 	}
 }
 
+/*
+ * The content check (-A) saw the channels slip apart: start the transport
+ * over. At most once a second; a check that keeps failing after that says
+ * so and keeps the transport as it is. 1 if restarted, 0 if not, -2 if
+ * the restart failed.
+ */
+#define REGCHK_MIN_MS	1000u
+
+static int regchk_restart(struct stubd *s, uint64_t now)
+{
+	regchan_reset(&s->regchk);
+	if (s->regchk_last && now - s->regchk_last < REGCHK_MIN_MS) {
+		fprintf(stderr, "pcm: channels misaligned again within %u ms; "
+			"not restarting yet\n", REGCHK_MIN_MS);
+		return 0;
+	}
+	s->regchk_last = now;
+	s->regchk_restarts++;
+	fprintf(stderr, "pcm: channels misaligned (register 0x%02x read "
+		"back wrong%s), restart %u of the transport\n",
+		s->regchk.addr, s->regchk.armed ? "" : " since the start",
+		s->regchk_restarts);
+	if (ssc_restart(s)) {
+		fprintf(stderr, "pcm: restart failed\n");
+		return -2;
+	}
+	return 1;
+}
+
 static int run_loop(struct stubd *s, unsigned int fpb, unsigned int run_seconds)
 {
 	size_t block = s->slots * 2u * fpb;
@@ -762,6 +791,7 @@ static int run_loop(struct stubd *s, unsigned int fpb, unsigned int run_seconds)
 		if (pr > 0) {
 			ssize_t n = read(s->fd, buf, slot * 16u);
 			size_t off;
+			int regchk_fail = 0;
 
 			if (n < 0 && errno != EINTR && errno != EAGAIN) {
 				perror("read");
@@ -777,6 +807,22 @@ static int run_loop(struct stubd *s, unsigned int fpb, unsigned int run_seconds)
 
 				if (!pcm_block_ok(s, h))
 					continue;
+				if (s->regchk_on) {
+					int r = regchan_feed(&s->regchk, fr,
+							     fpb, s->slots);
+
+					if (r == REGCHAN_OFF)
+						fprintf(stderr, "pcm: register 0x%02x never read back as 0x%08x; "
+							"alignment check off (-A wrong for this bitstream?)\n",
+							s->regchk.addr, s->regchk.value);
+					else if (r == REGCHAN_SLIP)
+						r = regchk_restart(s, now);
+					if (r == REGCHAN_SLIP || r < -1) {
+						/* the rest is from before */
+						regchk_fail = r < -1;
+						break;
+					}
+				}
 				ssc_watch(s, fr, block, now);
 				ssc_rx_fix(s, fr, block);
 				if (h->flags & DECT_PCM_BF_DROPPED)
@@ -811,6 +857,8 @@ static int run_loop(struct stubd *s, unsigned int fpb, unsigned int run_seconds)
 					}
 				}
 			}
+			if (regchk_fail)
+				break;
 		}
 
 		/* While parking, nothing may queue behind the park mails. */
@@ -824,6 +872,10 @@ static int run_loop(struct stubd *s, unsigned int fpb, unsigned int run_seconds)
 	ctl_close(s);
 	if (s->cell_mode)
 		cell_close(s);
+	if (s->regchk_on)
+		printf("pcm: alignment check: register 0x%02x seen %llu times, "
+		       "%llu wrong, %u restarts\n", s->regchk.addr,
+		       s->regchk.seen, s->regchk.bad, s->regchk_restarts);
 	if (s->ssc && s->ssc_w_off != -2) {
 		char is[200];
 
@@ -987,10 +1039,25 @@ int main(int argc, char **argv)
 	s.tx_voice_idle = 0xFFu;
 	s.pin = "0000";		/* only for code paths that never register: -g needs -P (below) */
 	int pin_given = 0;
-	while ((c = getopt(argc, argv, "d:c:T:R:t:vpM:gKb:P:s:k:w:V:Ca:h")) != -1) {
+	while ((c = getopt(argc, argv, "d:c:T:R:t:vpM:gKb:P:s:k:w:V:Ca:A:W:h")) != -1) {
 		switch (c) {
 		case 'd': dev = optarg; break;
 		case 'c': cfg.slots = (unsigned int)strtoul(optarg, NULL, 0); break;
+		case 'W':
+			if (pins_parse(&s, optarg)) {
+				fprintf(stderr, "bad -W word: %s (WORD=VALUE, "
+					"at most %u)\n", optarg, STUBD_PINS_MAX);
+				return 2;
+			}
+			break;
+		case 'A':
+			if (regchan_parse(&s.regchk, optarg)) {
+				fprintf(stderr, "bad -A anchor: %s (ADDR=VALUE)\n",
+					optarg);
+				return 2;
+			}
+			s.regchk_on = 1;
+			break;
 		case 'T': s.tx_slot = (int)strtol(optarg, NULL, 0); break;
 		case 'R': s.rx_slot = (int)strtol(optarg, NULL, 0); break;
 		case 't': run_seconds = (unsigned int)strtoul(optarg, NULL, 0); break;

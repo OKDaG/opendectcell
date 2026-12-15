@@ -54,6 +54,8 @@
 
 #include "ssc_align.h"
 
+#include "regchan.h"
+
 #include "dect_mail.h"
 
 #include "dect_session.h"
@@ -383,6 +385,28 @@ struct stubd {
 	 * 23-60 s after contact in 4 of 5 runs on 2026-10-29; this says
 	 * whether the stream lost data, slipped a bit or drifted.
 	 */
+	/*
+	 * Content check of the channel alignment (-A, regchan.h): on the
+	 * 7490's VR9 TDM the channels can slip a frame apart, which no
+	 * status shows; a known register value in the FPGA's register
+	 * channel does. A miss restarts the transport (ssc_restart()), which
+	 * the TDM module, loaded with align_start=1, starts aligned.
+	 */
+	/*
+	 * Raw bus words held at a fixed value in every frame sent (-W):
+	 * words the daemon does not use but the peer reads, such as the
+	 * 7490 FPGA's control word 14, which the vendor's host keeps at
+	 * 0x0000. Only on the frame-aligned transport (lane offset 0).
+	 */
+#define STUBD_PINS_MAX	16u
+	unsigned int n_pins;
+	uint8_t  pin_word[STUBD_PINS_MAX];
+	uint16_t pin_val[STUBD_PINS_MAX];
+	int      regchk_on;
+	struct regchan regchk;
+	struct ssc_pcm_config ssc_cfg;	/* as applied, for ssc_restart() */
+	uint64_t regchk_last;		/* last restart, mono ms */
+	uint32_t regchk_restarts;
 	int      ssc_w_off;		/* -2: not measured yet */
 	uint64_t ssc_w_mask;
 	int      ssc_w_pend_off;	/* a change seen once, not yet printed */
@@ -1382,6 +1406,9 @@ int find_control_slot(struct stubd *s, unsigned int fpb);
 void ssc_flip(struct stubd *s);
 int bring_up(struct stubd *s, struct dect_pcm_config *cfg);
 void tear_down(struct stubd *s);
+int ssc_restart(struct stubd *s);
+int pins_parse(struct stubd *s, const char *spec);
+void pins_apply(const struct stubd *s, uint8_t *raw, size_t len);
 
 /* ---- defined in stubd_audio.c ---- */
 void ab_frame(struct ab_lane *l, uint8_t *fr, unsigned int w, const uint8_t *src);
