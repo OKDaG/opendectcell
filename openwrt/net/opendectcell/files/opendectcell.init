@@ -53,7 +53,12 @@ dect_load_profile
 
 # The daemon's PCM device and frame size, where the profile names them;
 # otherwise the openDECTcell module's /dev/dect0 and its default frame.
-PCM_ARGS="${pcm_dev:+-d $pcm_dev}${pcm_slots:+ -c $pcm_slots}"
+PCM_ARGS="${pcm_dev:+-d $pcm_dev}${pcm_slots:+ -c $pcm_slots}${pcm_regcheck:+ -A $pcm_regcheck}"
+# A fixed control slot (no probing) and raw words held at a value, where
+# the profile names them (the 7490: the FPGA's register words must not see
+# a probe).
+PCM_ARGS="$PCM_ARGS${pcm_ctrl_tx:+ -T $pcm_ctrl_tx}${pcm_ctrl_rx:+ -R $pcm_ctrl_rx}"
+for _p in ${pcm_pins:-}; do PCM_ARGS="$PCM_ARGS -W $_p"; done
 
 # A random registration PIN of pin_length digits: 8 (the most GAP allows),
 # 6 or 4. The package's uci-defaults script makes one at install; this is
@@ -204,21 +209,49 @@ rfpi_test() {
 
 load_chip() {
 	local dir first second tty mtd off mode strapv unverified f extra rt
+	local fpgav fpgaf
 	uci_get dir firmware_dir /etc/opendectcell/firmware 'A-Za-z0-9/._-'
 	uci_get first first "$fw_firstlevel" 'A-Za-z0-9._-'
 	uci_get second second "$fw_secondlevel" 'A-Za-z0-9._-'
 	uci_get tty uart "$uart" 'A-Za-z0-9/'
 	uci_get mtd factory_mtd "$factory_mtd" 'A-Za-z0-9/'
-	uci_get off factory_offset "$factory_offset" '0-9A-Fa-fx'
+	# 'auto' (the 7490's profile): dect-fwload searches the partition
+	config_get off main factory_offset "$factory_offset"
+	[ "$off" = auto ] || uci_ok factory_offset "$off" '0-9A-Fa-fx' ||
+		off=$factory_offset
 	uci_get mode mode "$dect_mode" '0-9A-Fa-fx'
 	config_get strapv main strap "$strap"
+	# Boards with an FPGA in the PCM path (the 7490, profile key fpga):
+	# which bitstream dect-fwload loads after the upload. UCI 'fpga'
+	# (pots, isdn, off) overrides; off leaves the bus without a clock.
+	uci_get fpgav fpga "${fpga:-}" 'a-z'
+	case "$fpgav" in
+	pots) fpgaf=${fpga_pots:-} ;;
+	isdn) fpgaf=${fpga_isdn:-} ;;
+	''|off) fpgaf= ;;
+	*)
+		log "option fpga '$fpgav' is not pots, isdn or off; not starting"
+		return 1
+		;;
+	esac
+	case "$fpgav" in ''|off) ;; *)
+		[ -n "$fpgaf" ] || {
+			log "this board has no FPGA bitstream for fpga '$fpgav'; not starting"
+			return 1
+		}
+		;;
+	esac
 
 	[ -r "$dir/$first" ] && [ -r "$dir/$second" ] || {
 		log "chip firmware missing in $dir ($first, $second); not starting"
 		return 1
 	}
+	[ -z "$fpgaf" ] || [ -r "$dir/$fpgaf" ] || {
+		log "FPGA bitstream missing in $dir ($fpgaf); not starting"
+		return 1
+	}
 	config_get_bool unverified main fw_allow_unverified 0
-	for f in "$dir/$first" "$dir/$second"; do
+	for f in "$dir/$first" "$dir/$second" ${fpgaf:+"$dir/$fpgaf"}; do
 		fw_known "$f" && continue
 		if [ "$unverified" = 1 ]; then
 			log "WARNING: $f is not a firmware build opendectcell knows; running it anyway (fw_allow_unverified)"
@@ -258,7 +291,10 @@ load_chip() {
 	# the 7362 SL's TDM) needs it loaded first: it holds the PCM clock
 	# enable, which must be high before the chip leaves reset.
 	if [ -n "${pcm_kmod:-}" ]; then
-		grep -q "^$pcm_kmod " /proc/modules || insmod "$pcm_kmod" || {
+		# pcm_kmod_args: module parameters (the 7490: align_start=1)
+		# shellcheck disable=SC2086
+		grep -q "^$pcm_kmod " /proc/modules ||
+			insmod "$pcm_kmod" ${pcm_kmod_args:-} || {
 			log "insmod $pcm_kmod failed"
 			return 1
 		}
@@ -273,10 +309,14 @@ load_chip() {
 	# a reset park_guard holds: let go, so the module can claim the line
 	# (the upload below runs again, park_guard removed stub.second)
 	chip_unhold
-	grep -q '^opendectcell ' /proc/modules || insmod opendectcell || {
-		log "insmod opendectcell failed"
-		return 1
-	}
+	if ! grep -q '^opendectcell ' /proc/modules; then
+		insmod opendectcell || {
+			log "insmod opendectcell failed"
+			return 1
+		}
+		# a fresh module has cleared the FPGA: boot chip and FPGA again
+		[ -n "$fpgaf" ] && rm -f /var/run/opendectcell/stub.second
+	fi
 	# Already booted since the last module load: keep it.
 	[ -s /var/run/opendectcell/stub.second ] && return 0
 	console_claim "$tty"
@@ -284,6 +324,7 @@ load_chip() {
 	[ -n "$mtd" ] && extra="$extra --factory-mtd $mtd --factory-offset $off"
 	[ "$strapv" = 0 ] && extra="$extra --no-strap"
 	rt=$(rfpi_test) && extra="$extra --rfpi $rt"
+	[ -n "$fpgaf" ] && extra="$extra --fpga $dir/$fpgaf"
 	# shellcheck disable=SC2086
 	/usr/sbin/dect-fwload --uart "$tty" --dect-dev /dev/dect0 \
 		--first "$dir/$first" --second "$dir/$second" --mode "$mode" \
