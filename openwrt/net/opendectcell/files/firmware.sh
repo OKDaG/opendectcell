@@ -40,6 +40,10 @@ KNOWN_FW="
 72f8e27a0d01c301a05a8b373a71887af882a6cebcb1a30bd4a435580e1045f2 dectfw_firstlevel_441-06.88-7412.hex
 4fabee65d07a3214f9083de81ae54089f01bbfccb4cdbb672f37487a09cdfaa6 dectfw_secondlevel_441-06.88-7412.hex
 8aae3b5e3450fd2c9999e003068e786096c11d8ef53f7d47c25cebd057a797d3 dectfw_secondlevel_441-07.18-7362sl.hex
+ba060e73d2674c95cc29c5a514e1d0260387acf56e9bc5b233a465ce70aff5fd dectfw_firstlevel_441-07.63-7490.hex
+f16a1583c254f80d3e27be1026b937efbd7852a57435e6babdfcae1833ecf4e2 dectfw_secondlevel_441-07.63-7490.hex
+173638dd7f8283ccd04dbc276407b4ded3618248e2f7e4f37477b9316b7403e1 fpga_pots-07.63-7490.bit
+e17d79e4819b898c912a30bf9c09e102aa66aeacadfe082684153cdd171b90ef fpga_isdn-07.63-7490.bit
 "
 
 # the 7520 defaults of the init script, where no board profile is found
