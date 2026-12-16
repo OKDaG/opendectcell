@@ -59,6 +59,11 @@ PCM_ARGS="${pcm_dev:+-d $pcm_dev}${pcm_slots:+ -c $pcm_slots}${pcm_regcheck:+ -A
 # a probe).
 PCM_ARGS="$PCM_ARGS${pcm_ctrl_tx:+ -T $pcm_ctrl_tx}${pcm_ctrl_rx:+ -R $pcm_ctrl_rx}"
 for _p in ${pcm_pins:-}; do PCM_ARGS="$PCM_ARGS -W $_p"; done
+# Words of the idle frame only, what the bus carries while the daemon is not
+# writing, and the FPGA's initialisation, where the profile names them (the
+# 7490: pcm_idle, pcm_fpga_init).
+for _p in ${pcm_idle:-}; do PCM_ARGS="$PCM_ARGS -I $_p"; done
+PCM_ARGS="$PCM_ARGS${pcm_fpga_init:+ -F $pcm_fpga_init}"
 
 # A random registration PIN of pin_length digits: 8 (the most GAP allows),
 # 6 or 4. The package's uci-defaults script makes one at install; this is
@@ -300,6 +305,18 @@ load_chip() {
 		log "the DECT chip's UART '${tty:-none}' does not exist on this box; not starting (docs/hardware-abstraction.md)"
 		return 1
 	}
+	# A bus kept running for an FPGA (pcm_fpga_init, the 7490: the module's
+	# keep_running) must not carry on into an FPGA configured afresh: chip
+	# and FPGA booted again (below) get the transport loaded again too, so
+	# the bus starts anew and the FPGA's initialisation goes out again.
+	if [ -n "${pcm_fpga_init:-}" ] && [ -n "${pcm_kmod:-}" ] &&
+		[ -n "$fpgaf" ] && [ ! -s /var/run/opendectcell/stub.second ] &&
+		grep -q "^$pcm_kmod " /proc/modules; then
+		rmmod "$pcm_kmod" || {
+			log "rmmod $pcm_kmod failed, so the bus cannot start anew for the FPGA; not starting"
+			return 1
+		}
+	fi
 	# A bus carried by another transport module (pcm_kmod, the 7412's SSC,
 	# the 7362 SL's TDM) needs it loaded first: it holds the PCM clock
 	# enable, which must be high before the chip leaves reset.
@@ -359,6 +376,15 @@ load_chip() {
 		rm -f /var/run/opendectcell/stub.second
 		return 1
 	}
+	# The FPGA just configured gets its initialisation at once, before this
+	# returns (pcm_fpga_init, the 7490): services started after this one
+	# (the WASP's) find it done, and the bus stays running from here on.
+	# Should it fail, the daemon starts the bus and sends it itself.
+	if [ -n "$fpgaf" ] && [ -n "${pcm_fpga_init:-}" ]; then
+		# shellcheck disable=SC2086
+		$PROG $PCM_ARGS -x >/var/run/opendectcell/fpga-init.log 2>&1 ||
+			log "FPGA initialisation failed, see /var/run/opendectcell/fpga-init.log; the daemon tries again"
+	fi
 	# dect-stubd reads this to know which build's RAM addresses apply.
 	echo "$second" > /var/run/opendectcell/stub.second
 	chip_fresh=$second

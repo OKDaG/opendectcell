@@ -47,12 +47,25 @@ pcm_slots=15
 pcm_ctrl_tx=9
 pcm_ctrl_rx=10
 
-# Raw words held as in gate G2d, where the STUB answered: 0xFFFF in words
-# 0-2 (the FPGA's register channel: no command, whatever filler the daemon
-# is told to send, e.g. txidle in a bench run) and 8, 0x0000 in words 3-7,
-# 13 and 14 (14 is the FPGA's control word, 0x0000 at idle on the vendor's
-# host [CR 7490/A-0004 §6.2]). Words 9-12 (DECT 1-4) are the daemon's.
-pcm_pins="0=0xffff 1=0xffff 2=0xffff 8=0xffff 3=0 4=0 5=0 6=0 7=0 13=0 14=0"
+# The FPGA's idle words as FRITZ!OS sends them once it has initialised the
+# FPGA [CR WASP/A-0002 §2.1] (docs/models/7490-DECT-analysis.md §5b), held
+# in every frame: 0xFFFF in words 0-2 (the register channel: no command,
+# and no filler of the daemon's there) and 8, 0x0000 in word 3, 0x0350 in
+# 4-7, 0x5555 in 13, and word 14, the control word, at 0x0042, where the
+# initialisation below leaves it. Words 9-12 (DECT 1-4) are the daemon's;
+# while it does not write, the driver's idle frame has 9 at 0xFFFF and
+# 10-12 at 0xFEFE, the vendor's (pcm_idle). Until 2026-12-16 words 3-7,
+# 13 and 14 were held at 0x0000, under which the WASP (WLAN) failed.
+pcm_pins="0=0xffff 1=0xffff 2=0xffff 3=0 4=0x0350 5=0x0350 6=0x0350 7=0x0350 8=0xffff 13=0x5555 14=0x0042"
+pcm_idle="10=0xfefe 11=0xfefe 12=0xfefe"
+
+# The FPGA's initialisation, FRITZ!OS's register writes over words 0-2
+# right after the bus starts (dect-stubd -F, docs/models/7490-DECT-
+# analysis.md §5b): without it the configured FPGA takes the WASP and both
+# WLAN radios down (observed 2026-12-16). The init script sends it as soon
+# as the FPGA is configured, before it returns; the WASP's service starts
+# after this one (avm-wasp START=96).
+pcm_fpga_init=avm-tdm-fpga
 
 # The VR9 TDM block can start its channels a frame apart, and a late read
 # puts them apart again; no status register shows it (observed 2026-12-14,
@@ -62,7 +75,11 @@ pcm_pins="0=0xffff 1=0xffff 2=0xffff 8=0xffff 3=0 4=0 5=0 6=0 7=0 13=0 14=0"
 # 0xCBA9ED00 with the POTS bitstream (observed). The ISDN bitstream's value
 # is not measured: a check that never reads the value back restarts the
 # transport once and then turns itself off.
-pcm_kmod_args="align_start=1"
+# keep_running=1: the bus keeps running, with the idle frame above, when the
+# daemon stops or restarts; the FPGA, once initialised, must not see it
+# stop (the WASP fails, observed 2026-12-16). A chip and FPGA booted afresh
+# get the module loaded afresh, so the sequence goes out again.
+pcm_kmod_args="align_start=1 keep_running=1"
 pcm_regcheck=0x28=0xcba9ed00
 
 # Same SoC and console as the 7362 SL, whose TDM transport loses frames to

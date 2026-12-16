@@ -291,6 +291,20 @@ configured. The init script loads chip and FPGA, then runs the sequence synchron
 before it returns, so services started after it (the WASP's, `START=96`) find the FPGA
 initialised.
 
+*Observed on hardware* (same box, 2026-12-16, OpenWrt 25.12.6, `opendectcell` and
+`avm-wasp` both enabled):
+
+- The FPGA answers the sequence with hook word 0x0108 (SLIC 1 and SLIC 2 found, bit 15
+  clear) and register 0x3C = 0x00000000, so the POTS branch B16-B19 applies.
+- Boot: the sequence went out about 5 s after the FPGA's configuration, the daemon took
+  the bus over, the WASP booted after it; `wasp-push status` showed `"pci5g":true` and
+  both access points (2.4 and 5 GHz).
+- A restart of `opendectcell` (bus kept running) and a restart of `avm-wasp` left both
+  running; the WASP's uptime ran on through the former.
+- A bus stop of about 10 ms with the sequence sent again (the daemon run without `-F`,
+  then with it) did not take the WASP down. The alignment check's transport restarts
+  (`pcm_regcheck`, two in the first minutes after boot) are such short stops.
+
 **The loader against the vendor's** [CR WASP/A-0002 §4]: same bit order (MSB first), same
 per-bit edges, no CCLK edge while waiting for DONE, CCLK and DIN high afterwards, PROG_B
 left an output, high. One difference: `dect-fwload --fpga` hands the module the
@@ -337,10 +351,11 @@ spans GPIOs 512–561, and none of GPIO 0, 7, 9, 11, 12, 25, 30, 40, 41 is claim
 | `kernel/opendectcell_lantiq.c` | board entries `avm,fritz7490` and `avm,fritz7490-micron`: reset GPIO 30, strap GPIO 11 (handed back to USIF function 1); the FPGA loader behind `DECT_IOC_FPGA` (§5a) |
 | `dect-fwload --fpga` | after the upload and 2 s, hands the `.bit` file's configuration data to the module |
 | `kmod-lantiq-tdm-pcm`, `kmod-lantiq-usif-uart` | the bring-up fallback also registers on `avm,fritz7490` and `avm,fritz7490-micron` (same pads) |
-| `boards/avm,fritz7490` | profile, also installed as `avm,fritz7490-micron`: USIF, TDM with 15 words and `align_start=1`, mode 0x100, the 07.63 files, `fpga=pots`, control slot fixed at bus word 9 (`pcm_ctrl_tx=9`, `pcm_ctrl_rx=10`), words 3-7, 13, 14 held at 0x0000 (`pcm_pins`), alignment check `pcm_regcheck=0x28=0xcba9ed00`; factory block found by search (`factory_offset=auto`) |
-| `dect-stubd -A`, `-W` | `-A`: the channel alignment checked by content in the FPGA's register channel, a restart of the transport on a slip (§5); `-W`: raw bus words held at a value in every frame sent |
+| `boards/avm,fritz7490` | profile, also installed as `avm,fritz7490-micron`: USIF, TDM with 15 words and `align_start=1`, mode 0x100, the 07.63 files, `fpga=pots`, control slot fixed at bus word 9 (`pcm_ctrl_tx=9`, `pcm_ctrl_rx=10`), the vendor's idle words (`pcm_pins`, `pcm_idle`), the FPGA's initialisation (`pcm_fpga_init=avm-tdm-fpga`), `keep_running=1`, alignment check `pcm_regcheck=0x28=0xcba9ed00`; factory block found by search (`factory_offset=auto`) |
+| `dect-stubd -A`, `-W`, `-I`, `-F`, `-x` | `-A`: the channel alignment checked by content in the FPGA's register channel, a restart of the transport on a slip (§5); `-W`: raw bus words held at a value in every frame sent; `-I`: words of the idle frame only; `-F avm-tdm-fpga`: the FPGA's initialisation (§5b); `-x`: exit once the bus is up |
+| `kmod-lantiq-tdm-pcm keep_running` | the bus keeps running with the idle frame when the daemon closes the device (§5b) |
 | `opendectcell-fritz7490` | meta package with both transport modules |
-| init script | on a board with `fpga`, an upload while `opendectcell.ko` is loaded unloads it first (§8) |
+| init script | on a board with `fpga`, an upload while `opendectcell.ko` is loaded unloads it first (§8), and with `pcm_fpga_init` the transport module too; right after the upload it sends the FPGA's initialisation (`dect-stubd -x`) before it returns (§5b) |
 | `tools/dect-fw-extract.py` | reads the nested SquashFS of the 07.63 image; saves the bitstreams as `fpga_pots-07.63-7490.bit` / `fpga_isdn-07.63-7490.bit` |
 
 ## 8. Open questions

@@ -78,7 +78,7 @@ The 7412, 7362 SL and 7490 transports live in their own repositories and are fet
 | Package | Source (git) | Pinned commit | Mirror hash | `PKG_LICENSE` |
 |---|---|---|---|---|
 | `lantiq-ssc-pcm` | `https://github.com/openDECTcell/kmod-lantiq-ssc-pcm.git` | `829a378daae951f02cf492cad7cddf3dedfd4957` (2026-10-29) | `9458deb7...7591759` | GPL-2.0-only |
-| `lantiq-tdm-pcm` | `https://github.com/openDECTcell/kmod-lantiq-tdm-pcm.git` | `a050a9db3177e1281e7de00a65e0c0b797e5bc2b` (2026-12-16) | `e42cf703...e054bfa` | GPL-2.0-only |
+| `lantiq-tdm-pcm` | `https://github.com/openDECTcell/kmod-lantiq-tdm-pcm.git` | `887591adcc999b5f6935b93301291b4610ba17ee` (2026-12-16) | `ff09de1f...8ae9649` | GPL-2.0-only |
 | `lantiq-usif-uart` | `https://github.com/openDECTcell/kmod-lantiq-usif-uart.git` | `9637c07b1535bd0030d594cd94f179a9edaafd96` (2026-12-16) | `ab711b25...0f6b110` | GPL-2.0-or-later GPL-2.0-only |
 
 The full hashes are in each `Makefile` (`PKG_MIRROR_HASH`). None of the three sets `PKG_LICENSE_FILES`. The provenance
