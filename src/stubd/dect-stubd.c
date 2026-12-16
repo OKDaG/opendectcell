@@ -1039,7 +1039,7 @@ int main(int argc, char **argv)
 	s.tx_voice_idle = 0xFFu;
 	s.pin = "0000";		/* only for code paths that never register: -g needs -P (below) */
 	int pin_given = 0;
-	while ((c = getopt(argc, argv, "d:c:T:R:t:vpM:gKb:P:s:k:w:V:Ca:A:W:h")) != -1) {
+	while ((c = getopt(argc, argv, "d:c:T:R:t:vpM:gKb:P:s:k:w:V:Ca:A:W:I:F:xh")) != -1) {
 		switch (c) {
 		case 'd': dev = optarg; break;
 		case 'c': cfg.slots = (unsigned int)strtoul(optarg, NULL, 0); break;
@@ -1050,6 +1050,22 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			break;
+		case 'I':
+			if (idle_parse(&s, optarg)) {
+				fprintf(stderr, "bad -I word: %s (WORD=VALUE, "
+					"at most %u)\n", optarg, STUBD_PINS_MAX);
+				return 2;
+			}
+			break;
+		case 'F':
+			if (!fpgainit_known(optarg)) {
+				fprintf(stderr, "-F: no FPGA sequence '%s' (known: "
+					FPGAINIT_NAME ")\n", optarg);
+				return 2;
+			}
+			s.fpga_init = optarg;
+			break;
+		case 'x': s.bringup_only = 1; break;
 		case 'A':
 			if (regchan_parse(&s.regchk, optarg)) {
 				fprintf(stderr, "bad -A anchor: %s (ADDR=VALUE)\n",
@@ -1495,6 +1511,11 @@ int main(int argc, char **argv)
 	}
 	if (bring_up(&s, &cfg))
 		goto out;
+	if (s.bringup_only) {
+		/* -x: the bus is up (and the FPGA initialised, with -F) */
+		ret = 0;
+		goto out;
+	}
 	fpb = cfg.frames_per_block;
 
 	if (s.tx_slot < 0 || s.rx_slot < 0) {

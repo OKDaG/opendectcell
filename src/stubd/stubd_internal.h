@@ -55,6 +55,7 @@
 #include "ssc_align.h"
 
 #include "regchan.h"
+#include "fpgainit.h"
 
 #include "dect_mail.h"
 
@@ -402,6 +403,24 @@ struct stubd {
 	unsigned int n_pins;
 	uint8_t  pin_word[STUBD_PINS_MAX];
 	uint16_t pin_val[STUBD_PINS_MAX];
+	/*
+	 * Words of the driver's idle frame only (-I): what the bus carries
+	 * while nothing is written, the daemon stopped included, but not in
+	 * the frames the daemon writes (the 7490: DECT 2-4 at 0xFEFE).
+	 */
+	unsigned int n_idle;
+	uint8_t  idle_word[STUBD_PINS_MAX];
+	uint16_t idle_val[STUBD_PINS_MAX];
+	/*
+	 * -F NAME: the FPGA initialisation (fpgainit.h), sent once on a bus
+	 * this run starts. Once sent, or with the bus found running (an
+	 * earlier run sent it, the module was loaded with keep_running), the
+	 * bus is left running at exit: the 7490's FPGA must not see it stop.
+	 */
+	const char *fpga_init;
+	int      pcm_kept;		/* the bus was running at open */
+	int      fpga_done;		/* the sequence went out in this run */
+	int      bringup_only;		/* -x: exit once the bus is up */
 	int      regchk_on;
 	struct regchan regchk;
 	struct ssc_pcm_config ssc_cfg;	/* as applied, for ssc_restart() */
@@ -1408,6 +1427,9 @@ int bring_up(struct stubd *s, struct dect_pcm_config *cfg);
 void tear_down(struct stubd *s);
 int ssc_restart(struct stubd *s);
 int pins_parse(struct stubd *s, const char *spec);
+int idle_parse(struct stubd *s, const char *spec);
+ssize_t read_frames(struct stubd *s, unsigned int max_blocks, uint8_t *buf,
+		    size_t cap, unsigned int timeout_ms);
 void pins_apply(const struct stubd *s, uint8_t *raw, size_t len);
 
 /* ---- defined in stubd_audio.c ---- */
