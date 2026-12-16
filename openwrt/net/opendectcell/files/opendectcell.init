@@ -309,6 +309,18 @@ load_chip() {
 	# a reset park_guard holds: let go, so the module can claim the line
 	# (the upload below runs again, park_guard removed stub.second)
 	chip_unhold
+	# A board with an FPGA boots chip and FPGA only from a freshly loaded
+	# module: an upload with its second FPGA load on the loaded module hung
+	# a 7490 once (docs/models/7490-DECT-analysis.md §8), every boot from a
+	# fresh module worked. Nothing has the device open here (park_guard
+	# waited for the daemon).
+	if [ -n "$fpgaf" ] && [ ! -s /var/run/opendectcell/stub.second ] &&
+		grep -q '^opendectcell ' /proc/modules; then
+		rmmod opendectcell || {
+			log "rmmod opendectcell failed, so chip and FPGA cannot be booted from a fresh module; not starting"
+			return 1
+		}
+	fi
 	if ! grep -q '^opendectcell ' /proc/modules; then
 		insmod opendectcell || {
 			log "insmod opendectcell failed"

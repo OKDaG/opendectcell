@@ -220,6 +220,7 @@ spans GPIOs 512–561, and none of GPIO 0, 7, 9, 11, 12, 25, 30, 40, 41 is claim
 | `boards/avm,fritz7490` | profile, also installed as `avm,fritz7490-micron`: USIF, TDM with 15 words and `align_start=1`, mode 0x100, the 07.63 files, `fpga=pots`, control slot fixed at bus word 9 (`pcm_ctrl_tx=9`, `pcm_ctrl_rx=10`), words 3-7, 13, 14 held at 0x0000 (`pcm_pins`), alignment check `pcm_regcheck=0x28=0xcba9ed00`; factory block found by search (`factory_offset=auto`) |
 | `dect-stubd -A`, `-W` | `-A`: the channel alignment checked by content in the FPGA's register channel, a restart of the transport on a slip (§5); `-W`: raw bus words held at a value in every frame sent |
 | `opendectcell-fritz7490` | meta package with both transport modules |
+| init script | on a board with `fpga`, an upload while `opendectcell.ko` is loaded unloads it first (§8) |
 | `tools/dect-fw-extract.py` | reads the nested SquashFS of the 07.63 image; saves the bitstreams as `fpga_pots-07.63-7490.bit` / `fpga_isdn-07.63-7490.bit` |
 
 ## 8. Open questions
@@ -241,7 +242,12 @@ spans GPIOs 512–561, and none of GPIO 0, 7, 9, 11, 12, 25, 30, 40, 41 is claim
   cause unknown; that the second FPGA configuration is to blame is a guess. A normal restart
   does not take this path (a confirmed park keeps `stub.second`); the init script takes it
   after a park it could not confirm (`park_guard`). At boot the module is loaded fresh and the
-  upload ran without trouble.
+  upload ran without trouble. Since 2026-12-16 the init script unloads `opendectcell.ko` before
+  such an upload on a board with an FPGA, so chip and FPGA boot from a fresh module as at boot;
+  the case above, forced three times that way on 2026-12-16, ran without trouble each time.
+  Whether that removes the cause is open: the hang was seen once.
 - The alignment check on register 0x28 restarts the transport with the radio on: 5 times in
   the first 7 minutes of the service (4 of them in the first seconds), as in gate G5; the
-  driver counted no lost frames. Calls worked regardless (G7); a long run is open.
+  driver counted no lost frames, but it does not count frames dropped in a restart after a
+  read gap (review of openDECTcell/kmod-lantiq-tdm-pcm#1), so a loss there is not ruled out.
+  Calls worked regardless (G7); a long run is open.
