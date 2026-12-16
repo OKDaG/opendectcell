@@ -8,7 +8,9 @@
 # The 7362 SL's path: firmware upload over the VR9 USIF (kmod-lantiq-usif-uart),
 # PCM over the VR9 TDM block (kmod-lantiq-tdm-pcm), the same pins
 # [CR 7490/A-0001 §4, §5, §7] (docs/models/7490-DECT-analysis.md).
-# Not run on hardware yet: no gate has passed on a 7490.
+# Run on one 7490 (Micron NAND): bench gates G1-G7 passed 2026-12-14; as the
+# service a handset registered and a SIP call had audio both ways 2026-12-15
+# (docs/status.md).
 
 name="FRITZ!Box 7490"
 transport=lantiq-tdm

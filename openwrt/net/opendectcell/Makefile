@@ -75,7 +75,7 @@ define Package/opendectcell-fritz7490/description
   Installs opendectcell with the kernel modules the FRITZ!Box 7490 needs:
   kmod-lantiq-usif-uart for the chip's firmware upload and
   kmod-lantiq-tdm-pcm for its PCM link. Install this one, not opendectcell
-  alone, on a 7490. Experimental: not yet run on a 7490.
+  alone, on a 7490. Experimental: run on one 7490 so far.
 endef
 
 define Package/opendectcell/conffiles

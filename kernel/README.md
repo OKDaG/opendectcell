@@ -40,7 +40,7 @@ Userspace never sees GPIO numbers or register addresses.
 | `avm,fritzbox-7530` (also the 7520) | `opendectcell_ipq40xx.c` | `ipq40xx-tdm` | reset GPIO 40, strap GPIO 16 (UART RX), PCM pins GPIO 20-27 | this module (`opendectcell_pcm.c`) |
 | `avm,fritz7412` | `opendectcell_lantiq.c` | `none` | reset GPIO 33; GPIO 7 (PCM clock enable) held high from load to unload; a strap line (GPIO 8) is in the table but the board profile sets `strap=0`, so it is not used | `kmod-lantiq-ssc-pcm`, `/dev/ssc-pcm0` |
 | `avm,fritz7362sl` | `opendectcell_lantiq.c` | `none` | reset GPIO 30, strap on GPIO 11 (the USIF RX pin, handed back afterwards) | `kmod-lantiq-tdm-pcm`, `/dev/tdm-pcm0` |
-| `avm,fritz7490`, `avm,fritz7490-micron` | `opendectcell_lantiq.c` | `none` | as the 7362 SL: reset GPIO 30, strap on GPIO 11. FPGA (on `DECT_IOC_FPGA`): 12 MHz from the CGU's `clkout1` on GPIO 7, PROG_B GPIO 15, CCLK 28, DIN 20, DONE 19 [CR 7490/A-0003 §3]. Upload tested 2026-12-14; the FPGA path not yet | `kmod-lantiq-tdm-pcm`, `/dev/tdm-pcm0` |
+| `avm,fritz7490`, `avm,fritz7490-micron` | `opendectcell_lantiq.c` | `none` | as the 7362 SL: reset GPIO 30, strap on GPIO 11. FPGA (on `DECT_IOC_FPGA`): 12 MHz from the CGU's `clkout1` on GPIO 7, PROG_B GPIO 15, CCLK 28, DIN 20, DONE 19 [CR 7490/A-0003 §3]. Upload and FPGA load tested 2026-12-14 | `kmod-lantiq-tdm-pcm`, `/dev/tdm-pcm0` |
 
 The GPIO numbers come from the tables in the two `.c` files. The device node
 is created with mode 0600 (root only).
