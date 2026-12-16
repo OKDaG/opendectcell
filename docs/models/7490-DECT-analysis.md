@@ -6,6 +6,9 @@ Sources: the clean-room answers `[CR 7490/A-0001]` (2026-12-13), `A-0003` and `A
 SHA-256 `66942ff0…fc81f8`) and the vendor's GPL source drop for 07.62; and the public
 OpenWrt v25.12.6 device tree (`vr9_avm_fritzxx90.dtsi`, `vr9_avm_fritz7490.dtsi`),
 *analysed*; and gate G1 runs on one 7490 (2026-12-14, *observed on hardware*, §5a).
+The FPGA's initialisation (§5b) comes from a second clean room on the same image, the
+one for the box's WLAN coprocessor: `[CR WASP/A-0001]` and `[CR WASP/A-0002]`
+(2026-12-16).
 
 Facts only, in our own words; AVM files by hash only.
 
@@ -178,6 +181,123 @@ as G4 showed) echoed back by `loopback`, **the maintainer heard a clear echo**; 
 idle-filled; the handset hung up normally, audio disconnected (`0x0233`), link released. 418 mails without
 error, no transport loss, register 0x28 never wrong. **G7 passed.** Not yet run on this box: the service
 (`/etc/init.d/opendectcell`) with packages, a SIP call, a second handset.
+
+## 5b. FPGA initialisation, and the WASP
+
+The 7490's WLAN runs on a second SoC, the WASP, booted by the host (OpenWrt package
+`avm-wasp`). *Observed on hardware* (one box, Micron NAND, OpenWrt 25.12.6, 2026-12-16):
+
+- With the FPGA configured but given none of the vendor's register writes, the WASP stops
+  answering, and with it the 2.4 and 5 GHz radios.
+- With the vendor's write sequence below sent over the register channel (each command
+  held for about 1 s, not one frame), the WASP and its 5 GHz chip come up and stay up.
+- Once the PCM bus stops, the WASP fails again.
+
+No host software of the vendor links the FPGA to the WASP; the electrical link is
+*open* [CR WASP/A-0001 §0, §1]. What follows is what the vendor's host does, *analysed*
+(FRITZ!OS 07.63), cited as `[CR WASP/A-0002 §x]`.
+
+**Order** [CR WASP/A-0002 §1.1, §1.2; CR WASP/A-0001 §2.1]: the loader configures the
+FPGA (no register access, no TDM); then the PCM driver starts the bus and the telephony
+driver initialises the FPGA; the WLAN daemon boots the WASP only after that. The FPGA is
+never left configured without the bus running and its initialisation done.
+
+**TDM start** [CR WASP/A-0002 §2.3]: PMU gate 25 on, pins (GPIO 0 FSC, 40 DCL, 41 DI in,
+25 DO out), `PCM_FREQ` 0, `PCM_CFG` 0xC101, `PCM_EN` 0, `PCM_MODE` 0, `PCM_CTRLR`/`PCM_CTRLX`
+0, then per channel *n* = 0..14 the enable and 16-bit mode bits and `PCM_CFGCHAN[n]` =
+(2*n* << 16) | 2*n*, 1 ms, `PCM_CTRLR` 0x4000. `kmod-lantiq-tdm-pcm` writes the same
+layout (channel *n* on time slots 2*n*/2*n*+1, 16-bit, all 15 enabled); it polls instead
+of using the receive interrupt, and keeps its own `PCM_CFG` default.
+
+**Idle words**, host to FPGA, in every frame no command or payload overwrites
+[CR WASP/A-0002 §2.1]:
+
+| Word | Idle | Role |
+|---|---|---|
+| 0, 1, 2 | 0xFFFF | register channel: address, value bits 31-16, value bits 15-0 |
+| 3 | 0x0000 | POTS |
+| 4-7 | 0x0350 | TE and NT B channels |
+| 8 | 0xFFFF | D channels |
+| 9 | 0x0000 until the DECT module's writes (B20), 0xFFFF after | DECT 1, the mail channel |
+| 10-12 | 0xFEFE | DECT 2-4 |
+| 13 | 0x5555 | SLIC 1/2 |
+| 14 | from the driver's values of registers 0x48 and 0x2C (below); 0x0042 after the sequence | control word |
+
+**Commands** [CR WASP/A-0002 §2.2, §1.8]: word 0 the register's byte address
+(0x00-0x64), words 1 and 2 the value. No valid bit and no repetition: each command is
+in exactly one frame, the frames around it are idle. At most one command per frame; the
+vendor spaces two commands by at least 8 × *w* frames, *w* the milliseconds since the
+previous write (at most 12), so dense writes go out one per frame.
+
+**Registers 0x40 and 0x48** [CR WASP/A-0002 §2.4]: word 1 is always 0x0000, word 2 carries
+only bits 0-3 of the value. Bits 4-7 of 0x48 go to word 14 bits 0-3, bits 8-11 to word 14
+bits 5-8; the rest of 0x40 and 0x48 never reaches the FPGA. Word 14 is recomputed in the
+frame of a command to 0x2C, 0x40 or 0x48 and stays in every frame after.
+
+**The sequence**, as the vendor sends it on a box with both SLICs fitted
+[CR WASP/A-0002 §1.7, §6] (W0/W1/W2 = words 0-2 of the command's frame, W14 = word 14
+from that frame on):
+
+| B | Step | W0 | W1 | W2 | W14 |
+|---|---|---|---|---|---|
+| 1 | PCM driver registers its client | 0x0020 | 0x0000 | 0x0054 | 0x0000 |
+| 2 | link ready | 0x0030 | 0x0000 | 0x0000 | 0x0000 |
+| 3 | FPGA init | 0x0064 | 0x0000 | 0x0000 | 0x0000 |
+| 4 | S0 init, TE | 0x0008 | 0x0000 | 0x0008 | 0x0000 |
+| 5 | S0 init, NT | 0x0018 | 0x0000 | 0x0014 | 0x0000 |
+| 6 | SLIC reset | 0x0048 | 0x0000 | 0x0000 | 0x0000 |
+| 7 | SLIC reset | 0x0040 | 0x0000 | 0x0000 | 0x0000 |
+| 8 | SLIC 1 | 0x0048 | 0x0000 | 0x0000 | 0x0006 |
+| 9 | SLIC 2 | 0x0048 | 0x0000 | 0x0000 | 0x00C6 |
+| 10 | SLIC 3 | 0x0048 | 0x0000 | 0x0000 | 0x00C6 |
+| – | 200 ms of idle frames | | | | |
+| 11 | SLIC 1 found | 0x0048 | 0x0000 | 0x0000 | 0x00C2 |
+| 12 | SLIC 2 found | 0x0048 | 0x0000 | 0x0000 | 0x0042 |
+| 13 | SLIC 3 missing | 0x0040 | 0x0000 | 0x0000 | 0x0042 |
+| 14 | SLIC 3 missing | 0x0048 | 0x0000 | 0x0000 | 0x0042 |
+| 15 | | 0x0064 | 0x0000 | 0x0000 | 0x0042 |
+| 16 | POTS reset | 0x0040 | 0x0000 | 0x0006 | 0x0042 |
+| 17 | POTS reset | 0x0048 | 0x0000 | 0x0006 | 0x0042 |
+| 18 | POTS reset | 0x004C | 0x0000 | 0x0001 | 0x0042 |
+| 19 | POTS reset | 0x0050 | 0x0000 | 0x0001 | 0x0042 |
+| 20 | DECT module, DECT 1 | 0x0028 | 0x0009 | 0xED00 | 0x0042 |
+| 21 | DECT 2 | 0x0028 | 0x00A9 | 0xED00 | 0x0042 |
+| 22 | DECT 3 | 0x0028 | 0x0BA9 | 0xED00 | 0x0042 |
+| 23 | DECT 4 | 0x0028 | 0xCBA9 | 0xED00 | 0x0042 |
+
+- **B16-B19 depend on register 0x3C bit 12**, as the FPGA reports it [CR WASP/A-0002
+  §1.5 P3.2, §1.7]: 0 gives B16-B19 above; 1 gives one command instead, W0 0x003C, W2
+  0x5060, W1 0x0020 ORed with bits 16-19 and 24-27 of the 0x3C value read back. Until a
+  register has been read back the vendor's driver takes it as 0 [CR WASP/A-0002 §3.3].
+- **B11-B14 depend on the SLICs' hook inputs** (FPGA word 14 bits 3 and 8): a SLIC that
+  does not answer gives a different pair of commands, and the vendor's driver repeats the
+  SLIC and POTS reset up to four times and then panics [CR WASP/A-0002 §1.5 P3.1, P3.3].
+  SLIC 3 always counts as missing on the 7490 (bits 12-15 of 0x44 never reach the host).
+- **Read-back** [CR WASP/A-0002 §3.1, §3.2]: the FPGA reports its registers round robin in
+  words 0-2 of the frames it sends, word 0 the byte address (≥ 26 × 4: no register).
+  *Observed* 2026-12-14: these are receive words 0-2 of `kmod-lantiq-tdm-pcm` (§5a).
+- Before B1 the vendor sends no register command at all; what the zeroed buffer sends
+  before the first filled frame is *open* [CR WASP/A-0002 §1.4].
+
+**What openDECTcell does** (since 2026-12-16): `dect-stubd -F avm-tdm-fpga` sends B1-B23
+once, the bus started by it, each command in one frame followed by 15 idle frames (2 ms;
+more than the vendor's minimum), the 200 ms pause before B11, 0x3C read back before
+B16. It takes the branch "both SLICs found" without checking: the vendor's driver
+expects both on this board [CR WASP/A-0002 §1.6], and the bench run above took it. It
+logs the hook word it reads, so a box that differs shows. `kmod-lantiq-tdm-pcm
+keep_running=1` keeps the bus running with the idle frame when the daemon closes the
+device (stop, restart, crash), so the FPGA never sees the bus stop while it stays
+configured. The init script loads chip and FPGA, then runs the sequence synchronously
+before it returns, so services started after it (the WASP's, `START=96`) find the FPGA
+initialised.
+
+**The loader against the vendor's** [CR WASP/A-0002 §4]: same bit order (MSB first), same
+per-bit edges, no CCLK edge while waiting for DONE, CCLK and DIN high afterwards, PROG_B
+left an output, high. One difference: `dect-fwload --fpga` hands the module the
+configuration data behind the `.bit` file's header, the vendor's loader clocks out the
+whole file, the 93-byte header included. Spartan-3E configuration logic ignores
+everything before the sync word (*assumed*, general Xilinx knowledge, not checked
+against UG332 here), so this is left as it is.
 
 ## 6. Factory DECT block
 
