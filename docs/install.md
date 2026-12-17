@@ -32,6 +32,7 @@ cable.
 | `opendectcell-…_<arch>.apk` | the DECT base: firmware loader, daemon, service | yes |
 | `luci-app-opendectcell-…_all.apk` | web pages: Network > DECT and Status > DECT ([luci-manual.md](luci-manual.md)) | recommended |
 | `opendectcell-baresip-…_<arch>.apk` | SIP: connects the handsets' lines to a SIP provider or telephone system | for phone calls outside the house |
+| `baresip-mod-mwi-…_<arch>.apk`, `baresip-mod-srtp-…_<arch>.apk` | two parts of OpenWrt's SIP program baresip that OpenWrt's own package server does not have at the moment; releases up to 0.3.7 do not include them | with `opendectcell-baresip`, if the release has them |
 
 `<arch>` is `arm_cortex-a7_neon-vfpv4` for the 7520/7530 and
 `mips_24kc` for the 7412. `SHA256SUMS` lists every file's checksum, and
@@ -82,6 +83,7 @@ fetches what openDECTcell builds on, such as baresip, from OpenWrt.
 2. Open System > Software and press *Update lists…*.
 3. Press *Upload Package…* and install the files one by one, in this order:
    the kernel module, `opendectcell`, `luci-app-opendectcell`, and for SIP
+   the two `baresip-mod-…` files (if the release has them), then
    `opendectcell-baresip`.
 
 ### On the command line
@@ -103,7 +105,7 @@ apk add ./kmod-opendectcell-*.apk ./opendectcell-[0-9]*.apk ./luci-app-opendectc
 ```
 
 For SIP add `./opendectcell-baresip-*.apk` to the same line (or install it later the
-same way).
+same way), and with it `./baresip-mod-*.apk` if the release has these files.
 
 ## 3. The DECT chip firmware
 
