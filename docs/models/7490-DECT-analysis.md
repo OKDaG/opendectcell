@@ -8,7 +8,7 @@ OpenWrt v25.12.6 device tree (`vr9_avm_fritzxx90.dtsi`, `vr9_avm_fritz7490.dtsi`
 *analysed*; and gate G1 runs on one 7490 (2026-12-14, *observed on hardware*, §5a).
 The FPGA's initialisation (§5b) comes from a second clean room on the same image, the
 one for the box's WLAN coprocessor: `[CR WASP/A-0001]` and `[CR WASP/A-0002]`
-(2026-12-16).
+(2026-12-16), with the observations its question `[CR WASP/Q-0001]` records.
 
 Facts only, in our own words; AVM files by hash only.
 
@@ -185,10 +185,15 @@ error, no transport loss, register 0x28 never wrong. **G7 passed.** Not yet run 
 ## 5b. FPGA initialisation, and the WASP
 
 The 7490's WLAN runs on a second SoC, the WASP, booted by the host (OpenWrt package
-`avm-wasp`). *Observed on hardware* (one box, Micron NAND, OpenWrt 25.12.6, 2026-12-16):
+`avm-wasp`, <https://github.com/OKDaG/avm-wasp>). Its service starts after openDECTcell's
+(`START=96`), so the FPGA is configured and initialised before the WASP boots.
+*Observed on hardware* (one box, Micron NAND, OpenWrt 25.12.6, 2026-12-16):
 
 - With the FPGA configured but given none of the vendor's register writes, the WASP stops
-  answering, and with it the 2.4 and 5 GHz radios.
+  answering 10–20 s after the FPGA is loaded. Booted again, it either sends nothing at
+  all, or it runs with 2.4 GHz only and reports its PCIe link down: the 5 GHz chip is
+  gone, and only a reboot of the box brings it back [CR WASP/Q-0001]. 2.4 GHz may thus
+  survive without the initialisation, but not reliably; DECT and 5 GHz together need it.
 - With the vendor's write sequence below sent over the register channel (each command
   held for about 1 s, not one frame), the WASP and its 5 GHz chip come up and stay up.
 - Once the PCM bus stops, the WASP fails again.

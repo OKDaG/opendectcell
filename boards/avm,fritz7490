@@ -61,10 +61,11 @@ pcm_idle="10=0xfefe 11=0xfefe 12=0xfefe"
 
 # The FPGA's initialisation, FRITZ!OS's register writes over words 0-2
 # right after the bus starts (dect-stubd -F, docs/models/7490-DECT-
-# analysis.md §5b): without it the configured FPGA takes the WASP and both
-# WLAN radios down (observed 2026-12-16). The init script sends it as soon
-# as the FPGA is configured, before it returns; the WASP's service starts
-# after this one (avm-wasp START=96).
+# analysis.md §5b): without it the configured FPGA takes the WASP down;
+# booted again it runs at best with 2.4 GHz, never with 5 GHz (observed
+# 2026-12-16). The init script sends it as soon as the FPGA is configured,
+# before it returns; the WASP's service (https://github.com/OKDaG/avm-wasp)
+# starts after this one (START=96).
 pcm_fpga_init=avm-tdm-fpga
 
 # The VR9 TDM block can start its channels a frame apart, and a late read
