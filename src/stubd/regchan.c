@@ -21,6 +21,9 @@ int regchan_parse(struct regchan *c, const char *spec)
 	c->seen = c->bad = 0;
 	c->armed = c->tried = c->off = 0;
 	c->misses = c->unarmed = 0;
+	c->good_at = 0;
+	c->noluck = 0;
+	c->resent = 0;
 	return 0;
 }
 
@@ -69,4 +72,36 @@ int regchan_feed(struct regchan *c, const uint8_t *raw, size_t frames,
 		return REGCHAN_OFF;
 	}
 	return REGCHAN_FINE;
+}
+
+int regchan_restarted(struct regchan *c, int can_resend)
+{
+	unsigned long long good = c->seen - c->bad;
+
+	if (good != c->good_at) {	/* a right value since the last one */
+		c->noluck = 0;
+		c->resent = 0;
+	}
+	c->good_at = good;
+	if (++c->noluck < REGCHAN_RESEND_AFTER)
+		return REGCHAN_RESTART;
+	if (can_resend && !c->resent) {
+		c->resent = 1;
+		c->noluck = 0;
+		return REGCHAN_RESEND;
+	}
+	c->off = 1;
+	return REGCHAN_GIVEUP;
+}
+
+int regchan_retry(struct regchan *c)
+{
+	if (c->resent)
+		return 0;
+	c->resent = 1;
+	c->off = 0;
+	c->tried = 1;
+	c->unarmed = 0;
+	c->misses = 0;
+	return 1;
 }

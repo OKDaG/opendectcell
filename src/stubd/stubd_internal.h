@@ -391,7 +391,10 @@ struct stubd {
 	 * 7490's VR9 TDM the channels can slip a frame apart, which no
 	 * status shows; a known register value in the FPGA's register
 	 * channel does. A miss restarts the transport (ssc_restart()), which
-	 * the TDM module, loaded with align_start=1, starts aligned.
+	 * the TDM module, loaded with align_start=1, starts aligned. Restarts
+	 * that do not bring the value back send the FPGA's initialisation
+	 * again (-F, fpga_resend()); if that does not help either, the check
+	 * turns itself off with one line (regchan_restarted()).
 	 */
 	/*
 	 * Raw bus words held at a fixed value in every frame sent (-W):
@@ -426,6 +429,7 @@ struct stubd {
 	struct ssc_pcm_config ssc_cfg;	/* as applied, for ssc_restart() */
 	uint64_t regchk_last;		/* last restart, mono ms */
 	uint32_t regchk_restarts;
+	int      regchk_said;		/* "again within" said since the last restart */
 	int      ssc_w_off;		/* -2: not measured yet */
 	uint64_t ssc_w_mask;
 	int      ssc_w_pend_off;	/* a change seen once, not yet printed */
@@ -1426,6 +1430,7 @@ void ssc_flip(struct stubd *s);
 int bring_up(struct stubd *s, struct dect_pcm_config *cfg);
 void tear_down(struct stubd *s);
 int ssc_restart(struct stubd *s);
+int fpga_resend(struct stubd *s);
 int pins_parse(struct stubd *s, const char *spec);
 int idle_parse(struct stubd *s, const char *spec);
 ssize_t read_frames(struct stubd *s, unsigned int max_blocks, uint8_t *buf,

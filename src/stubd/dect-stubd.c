@@ -673,30 +673,89 @@ static void loop_tick(struct stubd *s, uint64_t now)
 
 /*
  * The content check (-A) saw the channels slip apart: start the transport
- * over. At most once a second; a check that keeps failing after that says
- * so and keeps the transport as it is. 1 if restarted, 0 if not, -2 if
- * the restart failed.
+ * over. At most once a second; a check that keeps failing within that
+ * says so once and keeps the transport as it is. Restarts in a row that
+ * never bring the value back send the FPGA's initialisation again (-F);
+ * if the value stays wrong after that, the check turns itself off
+ * (regchan_restarted()). Before, a register channel that had gone wrong
+ * for good was restarted once a second for more than a day, with a line
+ * in the log every few milliseconds (a 7490, 2026-12-19/20). 1 if
+ * restarted, 0 if not, -2 if the restart failed.
  */
 #define REGCHK_MIN_MS	1000u
 
+static int can_resend(const struct stubd *s)
+{
+	return s->fpga_init && s->ssc;
+}
+
 static int regchk_restart(struct stubd *s, uint64_t now)
 {
+	int how;
+
 	regchan_reset(&s->regchk);
 	if (s->regchk_last && now - s->regchk_last < REGCHK_MIN_MS) {
-		fprintf(stderr, "pcm: channels misaligned again within %u ms; "
-			"not restarting yet\n", REGCHK_MIN_MS);
+		if (!s->regchk_said)
+			fprintf(stderr, "pcm: channels misaligned again within "
+				"%u ms; not restarting yet\n", REGCHK_MIN_MS);
+		s->regchk_said = 1;
+		return 0;
+	}
+	how = regchan_restarted(&s->regchk, can_resend(s));
+	if (how == REGCHAN_GIVEUP) {
+		fprintf(stderr, "pcm: register 0x%02x stays wrong after %u "
+			"restarts%s; alignment check off\n", s->regchk.addr,
+			s->regchk_restarts, s->regchk.resent ?
+			" and the FPGA's initialisation sent again" : "");
 		return 0;
 	}
 	s->regchk_last = now;
+	s->regchk_said = 0;
 	s->regchk_restarts++;
 	fprintf(stderr, "pcm: channels misaligned (register 0x%02x read "
-		"back wrong%s), restart %u of the transport\n",
+		"back wrong%s), restart %u of the transport%s\n",
 		s->regchk.addr, s->regchk.armed ? "" : " since the start",
+		s->regchk_restarts, how == REGCHAN_RESEND ?
+		", the FPGA's initialisation sent again" : "");
+	if (ssc_restart(s)) {
+		fprintf(stderr, "pcm: restart failed\n");
+		return -2;
+	}
+	if (how == REGCHAN_RESEND && fpga_resend(s))
+		fprintf(stderr, "pcm: the FPGA's initialisation did not go "
+			"out\n");
+	return 1;
+}
+
+/*
+ * The check never saw the value (REGCHAN_OFF). On a bus taken over from
+ * an earlier run the FPGA's initialisation was not sent by this one, and
+ * it may be what is lost: send it once and look again. 1 if sent, 0 if
+ * the check is off now, -2 if the restart failed.
+ */
+static int regchk_never(struct stubd *s)
+{
+	if (!can_resend(s) || !regchan_retry(&s->regchk)) {
+		fprintf(stderr, "pcm: register 0x%02x never read back as "
+			"0x%08x; alignment check off (-A wrong for this "
+			"bitstream?)\n", s->regchk.addr, s->regchk.value);
+		return 0;
+	}
+	s->regchk_restarts++;
+	fprintf(stderr, "pcm: register 0x%02x never read back as 0x%08x%s; "
+		"restart %u of the transport, the FPGA's initialisation sent "
+		"again\n", s->regchk.addr, s->regchk.value,
+		s->pcm_kept ? " on the bus taken over" : "",
 		s->regchk_restarts);
 	if (ssc_restart(s)) {
 		fprintf(stderr, "pcm: restart failed\n");
 		return -2;
 	}
+	if (fpga_resend(s))
+		fprintf(stderr, "pcm: the FPGA's initialisation did not go "
+			"out\n");
+	s->regchk_last = mono_ms();
+	s->regchk_said = 0;
 	return 1;
 }
 
@@ -812,9 +871,7 @@ static int run_loop(struct stubd *s, unsigned int fpb, unsigned int run_seconds)
 							     fpb, s->slots);
 
 					if (r == REGCHAN_OFF)
-						fprintf(stderr, "pcm: register 0x%02x never read back as 0x%08x; "
-							"alignment check off (-A wrong for this bitstream?)\n",
-							s->regchk.addr, s->regchk.value);
+						r = regchk_never(s);
 					else if (r == REGCHAN_SLIP)
 						r = regchk_restart(s, now);
 					if (r == REGCHAN_SLIP || r < -1) {

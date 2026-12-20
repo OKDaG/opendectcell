@@ -31,6 +31,21 @@
 #define REGCHAN_SLIP	1	/* misaligned: restart the transport */
 #define REGCHAN_OFF	(-1)	/* never matched: the check is off now */
 
+/*
+ * Restarts of the transport in a row, with not one right read-back
+ * between them, after which a restart alone is taken not to help: the
+ * register channel itself, not the alignment, is wrong. Observed on a
+ * 7490 (2026-12-19/20): 100 973 restarts in about 28 h, none of them
+ * brought the value back; a boot, which sends the FPGA's initialisation
+ * again, did.
+ */
+#define REGCHAN_RESEND_AFTER	3u
+
+/* regchan_restarted() verdicts */
+#define REGCHAN_RESTART	0	/* restart the transport */
+#define REGCHAN_RESEND	2	/* restart it and send the FPGA's initialisation again */
+#define REGCHAN_GIVEUP	(-2)	/* wrong after that too: the check is off now */
+
 struct regchan {
 	uint16_t addr;		/* anchor address, in word 0 */
 	uint32_t value;		/* its value, word 1 << 16 | word 2 */
@@ -40,6 +55,9 @@ struct regchan {
 	unsigned int misses;	/* armed: rounds with another value, in a row */
 	unsigned int unarmed;	/* unarmed: rounds with another value */
 	unsigned long long seen, bad;	/* anchor rounds, and those that missed */
+	unsigned long long good_at;	/* seen - bad at the last restart */
+	unsigned int noluck;	/* restarts in a row without a right value */
+	int resent;		/* the FPGA's initialisation was asked for again */
 };
 
 /* "ADDR=VALUE", both numbers as strtoul() base 0 reads them; 0 if parsed. */
@@ -58,5 +76,22 @@ void regchan_reset(struct regchan *c);
  */
 int regchan_feed(struct regchan *c, const uint8_t *raw, size_t frames,
 		 unsigned int slots);
+
+/*
+ * The transport is about to be restarted for a miss: say how. can_resend:
+ * the caller can send the FPGA's initialisation again (-F). REGCHAN_RESEND
+ * after REGCHAN_RESEND_AFTER restarts in a row without a right value
+ * between them, once until a right value comes again; REGCHAN_GIVEUP the
+ * next time it would be asked for (or at once without can_resend): the
+ * check is off then; else REGCHAN_RESTART.
+ */
+int regchan_restarted(struct regchan *c, int can_resend);
+
+/*
+ * The check gave up unarmed (REGCHAN_OFF): may the caller send the FPGA's
+ * initialisation again and look once more? 1 once (the check is on again,
+ * unarmed, and turns off for good at its next REGCHAN_OFF), then 0.
+ */
+int regchan_retry(struct regchan *c);
 
 #endif /* OPENDECTCELL_REGCHAN_H */

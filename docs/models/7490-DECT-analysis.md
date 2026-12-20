@@ -309,6 +309,17 @@ initialised.
 - A bus stop of about 10 ms with the sequence sent again (the daemon run without `-F`,
   then with it) did not take the WASP down. The alignment check's transport restarts
   (`pcm_regcheck`, two in the first minutes after boot) are such short stops.
+- A register channel wrong for good (same box, 2026-12-19/20): after about two days of
+  normal running, register 0x28 stopped reading back 0xcba9ed00. The check restarted the
+  transport once a second, 100 973 times in about 28 h (derived from the count, the start
+  was no longer in the log), and none brought the value back; a fresh daemon run on the
+  bus kept running did not either. A boot, which sends the sequence again, did. What
+  changed the register is *open*. Since then a run of `REGCHAN_RESEND_AFTER` (3) restarts
+  without one right value sends the sequence again on the running bus (B20-B23 write
+  0x28 itself), and so does a check that never saw the value on a bus taken over; if the
+  value stays wrong after that, the check turns off with one line. Run on the bench with
+  a deliberately wrong `pcm_regcheck` (2026-12-20): the sequence went out in full on the
+  running bus, the chip's mails went on, and the WASP stayed up with `"pci5g":true`.
 
 **The loader against the vendor's** [CR WASP/A-0002 §4]: same bit order (MSB first), same
 per-bit edges, no CCLK edge while waiting for DONE, CCLK and DIN high afterwards, PROG_B

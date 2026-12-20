@@ -130,5 +130,100 @@ int main(void)
 	/* fewer than three slots: nothing to check */
 	CHECK_EQ(regchan_feed(&c, raw, NF, 2), 0);
 
+	/*
+	 * Armed, then the register channel wrong for good (a 7490,
+	 * 2026-12-19/20): restarts, then the FPGA's initialisation again,
+	 * then off -- not a restart a second for ever.
+	 */
+	CHECK_EQ(regchan_parse(&c, "0x28=0xcba9ed00"), 0);
+	make(raw, 0);
+	CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_FINE);
+	CHECK(c.armed);
+	make(raw, 1);
+	for (b = 1; b < REGCHAN_RESEND_AFTER; b++) {
+		CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_SLIP);
+		CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESTART);
+		regchan_reset(&c);
+	}
+	CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_SLIP);
+	CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESEND);
+	regchan_reset(&c);
+	for (b = 1; b < REGCHAN_RESEND_AFTER; b++) {
+		CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_SLIP);
+		CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESTART);
+		regchan_reset(&c);
+	}
+	CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_SLIP);
+	CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_GIVEUP);
+	CHECK(c.off);
+	CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_FINE);
+
+	/* a right value between restarts starts the count again */
+	CHECK_EQ(regchan_parse(&c, "0x28=0xcba9ed00"), 0);
+	for (b = 0; b < 3u * REGCHAN_RESEND_AFTER; b++) {
+		make(raw, 0);
+		CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_FINE);
+		make(raw, 1);
+		CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_SLIP);
+		CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESTART);
+		regchan_reset(&c);
+	}
+	CHECK(!c.off);
+
+	/* the restart that helped resets the resend too */
+	CHECK_EQ(regchan_parse(&c, "0x28=0xcba9ed00"), 0);
+	make(raw, 1);
+	for (b = 1; b < REGCHAN_RESEND_AFTER; b++)
+		CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESTART);
+	CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESEND);
+	make(raw, 0);
+	CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_FINE);
+	for (b = 1; b < REGCHAN_RESEND_AFTER; b++)
+		CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESTART);
+	CHECK_EQ(regchan_restarted(&c, 1), REGCHAN_RESEND);
+
+	/* without -F: restarts, then off */
+	CHECK_EQ(regchan_parse(&c, "0x28=0xcba9ed00"), 0);
+	for (b = 1; b < REGCHAN_RESEND_AFTER; b++)
+		CHECK_EQ(regchan_restarted(&c, 0), REGCHAN_RESTART);
+	CHECK_EQ(regchan_restarted(&c, 0), REGCHAN_GIVEUP);
+	CHECK(c.off);
+
+	/*
+	 * Never right on a bus taken over: off once (REGCHAN_OFF), then the
+	 * caller sends the FPGA's initialisation and looks once more; right
+	 * now, the check arms. A second REGCHAN_OFF is final.
+	 */
+	CHECK_EQ(regchan_parse(&c, "0x28=0xcba9ed00"), 0);
+	make(raw, 1);
+	for (b = 1; b < REGCHAN_ARM_ROUNDS; b++)
+		CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_FINE);
+	CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_SLIP);
+	regchan_reset(&c);
+	for (b = 1; b < REGCHAN_ARM_ROUNDS; b++)
+		CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_FINE);
+	CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_OFF);
+	CHECK_EQ(regchan_retry(&c), 1);
+	CHECK(!c.off);
+	CHECK_EQ(regchan_retry(&c), 0);
+	make(raw, 0);
+	CHECK_EQ(regchan_feed(&c, raw, NF, SLOTS), REGCHAN_FINE);
+	CHECK(c.armed);
+	CHECK_EQ(regchan_parse(&c, "0x28=0xcba9ed00"), 0);
+	make(raw, 1);
+	for (b = 1; b < REGCHAN_ARM_ROUNDS; b++)
+		CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_FINE);
+	CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_SLIP);
+	regchan_reset(&c);
+	for (b = 1; b < REGCHAN_ARM_ROUNDS; b++)
+		CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_FINE);
+	CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_OFF);
+	CHECK_EQ(regchan_retry(&c), 1);
+	for (b = 1; b < REGCHAN_ARM_ROUNDS; b++)
+		CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_FINE);
+	CHECK_EQ(regchan_feed(&c, raw, NREG, SLOTS), REGCHAN_OFF);
+	CHECK(c.off);
+	CHECK_EQ(regchan_retry(&c), 0);
+
 	return CHECK_DONE();
 }

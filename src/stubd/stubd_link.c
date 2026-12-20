@@ -1002,6 +1002,33 @@ static ssize_t fpga_recent(struct stubd *s, uint8_t *buf, size_t cap,
 	return read_frames(s, max_blocks, buf, cap, 20);
 }
 
+static int fpga_init_run(struct stubd *s);
+
+/*
+ * Send the FPGA's initialisation again on the running bus: its idle before
+ * the first command (words 9 and 14 at 0x0000), then B1-B23 as at the
+ * start. For the content check (-A), when restarts of the transport do not
+ * bring the register value back. On failure the daemon's idle again.
+ */
+int fpga_resend(struct stubd *s)
+{
+	struct ssc_pcm_tx_idle idle;
+
+	if (!s->fpga_init || !s->ssc)
+		return -1;
+	fpga_idle(s, &idle, 0x0000u, 0x0000u);
+	if (ioctl(s->fd, SSC_PCM_IOC_TX_IDLE, &idle)) {
+		perror("SSC_PCM_TX_IDLE");
+		return -1;
+	}
+	if (!fpga_init_run(s))
+		return 0;
+	idle_frame(s, &idle);
+	if (ioctl(s->fd, SSC_PCM_IOC_TX_IDLE, &idle))
+		perror("SSC_PCM_TX_IDLE");
+	return -1;
+}
+
 static int fpga_init_run(struct stubd *s)
 {
 	size_t fb = s->slots * 2u, block = fb * s->fpb, cap = block * SSC_N_DESC;
