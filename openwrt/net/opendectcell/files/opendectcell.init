@@ -873,8 +873,10 @@ start_service() {
 	# the 8 s connection-status poll that Status > DECT's radio figures
 	# come from: the daemon has no defaults for them. The user's options
 	# follow, so a key set there again wins (the daemon takes the last).
+	# bridgeonly: while baresip does not run (no handset has a line), a
+	# dialled number is refused instead of connected to silence (issue #14).
 	config_get options main options ''
-	options="mask=0x0002,codec=3,status=8000${options:+,$options}"
+	options="mask=0x0002,codec=3,status=8000,bridgeonly${options:+,$options}"
 	# the bridge sockets belong to baresip's group, when it is not root
 	SIP_USER=$(sip_runas)
 	[ -n "$SIP_USER" ] && options="$options,sockgroup=$SIP_USER"
@@ -969,6 +971,9 @@ start_service() {
 	if baresip_write; then
 		procd_open_instance baresip
 		procd_set_param command "$BARESIP" -f "$BS_DIR"
+		# The command line never changes, so procd compares what is in these: without this, Save & Apply
+		# left baresip running with the old SIP password (issue #13).
+		procd_set_param file "$BS_DIR/accounts" "$BS_DIR/config" "$BS_DIR/lines"
 		[ -n "$SIP_USER" ] && procd_set_param user "$SIP_USER"
 		procd_set_param stdout 1
 		procd_set_param stderr 1

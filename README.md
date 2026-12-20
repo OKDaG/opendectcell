@@ -71,7 +71,8 @@ Gigaset A540. The full list is in [docs/status.md](docs/status.md), and what com
 | FRITZ!Box 7490 | 🟡 standalone base: a handset registers through the web interface and a SIP call works with audio both ways (2026-12-15, one box, one handset); package `opendectcell-fritz7490`, which also needs the FPGA bitstream from the FRITZ!OS image ([analysis](docs/models/7490-DECT-analysis.md)) |
 
 **Tested handsets:** Gigaset A540 CAT, Gigaset C430A, Gigaset AS690H, AVM
-FRITZ!Fon C4 and, with their device profiles, the Gigaset SL450 ax and the Motorola O201. **Known problems:** the Siemens C45 and C450 register and
+FRITZ!Fon C4 and, with their device profiles, the Gigaset SL450 ax and the Motorola O201. The Gigaset S68H
+registers and takes calls (one user's report). **Known problems:** the Siemens C45 and C450 register and
 can dial out, but do not ring on incoming calls; the Motorola O201 goes on ringing for 10 to 15 seconds after the caller
 hangs up ([docs/status.md](docs/status.md)). openDECTcell follows the DECT standards, so other GAP or CAT-iq
 handsets should work as well. Please [tell us](CONTRIBUTING.md) how yours

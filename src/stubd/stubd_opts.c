@@ -189,6 +189,10 @@ int parse_audio(struct audio_cfg *a, const char *spec)
 			a->alert_ms = (unsigned)v;
 		else if (!eq && klen == 9 && !memcmp(key, "bindfirst", 9))
 			a->bind_first = 1;
+		else if (!eq && klen == 10 && !memcmp(key, "bridgeonly", 10))
+			a->bridge_only = 1;
+		else if (!eq && klen == 12 && !memcmp(key, "nobridgeonly", 12))
+			a->bridge_only = 0;
 		else if (!eq && klen == 3 && !memcmp(key, "nlr", 3))
 			a->nlr = 1;
 		else if (!eq && klen == 5 && !memcmp(key, "nonlr", 5))
@@ -614,6 +618,9 @@ void usage(void)
 		"           alertms=N    ALERTING after CALL-PROC, CONNECT N ms later\n"
 		"           bindfirst    bind the audio after CALL-PROC, CONNECT once\n"
 		"           it is up (EN 300 175-5 9.3.1.8)\n"
+		"           bridgeonly   refuse a number dialled while no bridge (SIP)\n"
+		"           is connected; default, or nobridgeonly: connect the call\n"
+		"           here, without a far end (bench runs)\n"
 		"           nooverlap    CONNECT a handset's call at once instead of\n"
 		"           SETUP-ACK, digits, then CONNECT dialwait=MS (3000)\n"
 		"           after the last digit\n"
