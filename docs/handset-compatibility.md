@@ -91,14 +91,25 @@ with audio both ways and G.722 (2026-12-17). What it does with the base's lists 
 
 | What it does | What that means |
 |---|---|
-| Its <<TERMINAL-CAPABILITY>> profile octets are `02 00 00 00 00 40 92`, the same as the C4's: GAP, "no emission", NG-DECT Part 1, re-keying (EN 300 175-5 V2.9.1 §7.7.41) | it does **not** report NG-DECT Part 3, so no list access (TS 102 527-3 §7.4.10), and no packet data or Light Data Services either |
-| Opening its phonebook sends nothing over the air; the phonebook is empty or shows an error | the base's Contact List cannot reach it; a CardDAV book does not show up on it |
+| Its <<TERMINAL-CAPABILITY>> profile octets are `02 00 00 00 00 40 92`, the same as the C4's: GAP, "no emission", NG-DECT Part 1, re-keying (EN 300 175-5 V2.9.1 §7.7.41) | it does **not** report NG-DECT Part 3, and no packet data or Light Data Services either. So we send it no list change notice. It does not mean that it has no list access, see below |
+| Opening its phonebook sends nothing over the air; the phonebook is empty or shows an error | it does not ask the base for a contact list by itself; probably it shows its own, empty copy (*assumed*, [CR 7490/A-0024 §3.1]) |
 | Its INT key places an internal call (basic service 0x98); it opens no list session | it does not read the Internal Names List |
 | After `rename` on the base it still shows its own "FRITZ!Fon" | our name for a handset is only served in the Internal Names List |
 
-Not checked yet: whether the caller's name shows on an internal call between two C6. How the vendor's base gives a C6
-its phonebook, its name and a door camera's picture is an open clean-room question (7490/Q-0024). An answer would lead to a
-vendor module ([vendor-specific-support.md](vendor-specific-support.md) §3, step C), not to a change of the standard lists.
+In its {LOCATE-REQUEST} it sends an <<ESCAPE-TO-PROPRIETARY>> with EMC 0x0B74. Its sub-element 0x03 is `03 08 5e 04`:
+hardware 0x0803, firmware word 0x045E (*observed*; the layout is from [CR 7490/A-0024 §1.2]).
+
+What the vendor's 7490 host does (FRITZ!OS 07.63, *analysed*, [CR 7490/A-0024]; nothing of it is tested with our base):
+
+- **Phonebook:** from firmware word 0x0432 on it serves such a handset by the standard's list access, whatever the Part 3
+  bit says. The handset opens the session after a list change notice, the standard's <<EVENTS-NOTIFICATION>> wrapped in a
+  vendor escape (tag 0x94).
+- **Name:** a vendor escape in a {CC-FACILITY} (tag 0x82), at most 19 characters, acknowledged by the handset (tag 0x83).
+- **Door camera picture:** a JPEG of 240 x 253 pixels over a data channel with a protocol of its own.
+
+None of this is built. It would be a vendor module ([vendor-specific-support.md](vendor-specific-support.md) §3, step C).
+
+Not checked yet: whether the caller's name shows on an internal call between two C6.
 
 ## Adding a handset
 
