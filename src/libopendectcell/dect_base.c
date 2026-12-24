@@ -3650,25 +3650,55 @@ static int vendor_record(const struct dect_base *b, const struct dect_link *l)
 	return first;
 }
 
+/* The numbers in record i's Contact List, for its module. */
+static void vendor_count(struct dect_base *b, unsigned i)
+{
+	const struct dect_contacts *c = vendor_contacts(b, i);
+	unsigned k;
+
+	b->vendor[i].contacts = 0;
+	for (k = 0; c && k < c->n; k++) {
+		const struct dect_contact *e = dect_contacts_at(c, k + 1u);
+
+		if (e)
+			b->vendor[i].contacts += e->n_numbers;
+	}
+}
+
+static int base_clock(struct dect_base *b, struct dect_time *dt, long *off_s);
+
+/* The base's wall clock in seconds from 1970, local time; 0: not known to be right. */
+static uint32_t vendor_clock(struct dect_base *b)
+{
+	static const uint16_t before[] = { 0, 31, 59, 90, 120, 151, 181, 212,
+					   243, 273, 304, 334 };
+	struct dect_time dt;
+	uint32_t y, days;
+	long off_s;
+
+	if (!base_clock(b, &dt, &off_s) || dt.month < 1u || dt.month > 12u)
+		return 0;
+	y = 30u + dt.year;			/* from 1970 to 20yy */
+	days = y * 365u + (y + 1u) / 4u + before[dt.month - 1u] + dt.day - 1u +
+	       (dt.year % 4u == 0 && dt.month > 2u);
+	return ((days * 24u + dt.hour) * 60u + dt.minute) * 60u + dt.second;
+}
+
 /* What the module of link l's handset has to say, onto the link. */
 static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
 {
 	int i = vendor_record(b, l);
 	const struct dect_vendor_ops *ops = i < 0 ? NULL : vendor_of(b, (unsigned)i);
-	const struct dect_contacts *c;
 	uint8_t msg[DECT_LAPC_MSG_MAX];
 	const char *what = "";
-	unsigned k;
 	size_t n;
 
 	if (!ops || !dect_vendor_busy(&b->vendor[i]))
 		return;
 	dect_base_hs_name(b, (unsigned)i, b->vendor[i].name,
 			  sizeof(b->vendor[i].name));
-	c = vendor_contacts(b, (unsigned)i);
-	b->vendor[i].contacts = 0;
-	for (k = 0; c && k < c->n; k++)
-		b->vendor[i].contacts += c->e[k].n_numbers;
+	if ((b->vendor[i].due | b->vendor[i].current) & DECT_VENDOR_DUE_TIME)
+		b->vendor[i].clock = vendor_clock(b);
 	if (dect_cc_busy(&l->cc))
 		b->vendor[i].expect = 0;	/* here it is */
 	while (l->ciss_n < DECT_LINK_CISS_MAX) {
@@ -3700,9 +3730,9 @@ static void vendor_rx(struct dect_base *b, struct dect_link *l,
 	v = &b->vendor[i];
 	if (ind->nwk[0] == DECT_PD_MM)
 		dect_base_log(b, "vendor: DECT %u: hardware %04x, firmware "
-			      "%04x%s", dect_base_slot(b, (unsigned)i), v->hw,
-			      v->fw, v->book_sum_known ? ", has a phonebook "
-			      "copy" : "");
+			      "%04x, %s", dect_base_slot(b, (unsigned)i), v->hw,
+			      v->fw, v->book_sum_known ? "has a phonebook copy" :
+			      "no phonebook copy");
 	else
 		dect_base_log(b, "vendor: DECT %u: %s", dect_base_slot(b,
 			      (unsigned)i), what);
@@ -3719,8 +3749,10 @@ static void vendor_locate(struct dect_base *b, const struct dect_link *l)
 		return;
 	c = vendor_contacts(b, (unsigned)i);
 	dect_vendor_restart(&b->vendor[i], (uint8_t)(DECT_VENDOR_DUE_NAME |
+				DECT_VENDOR_DUE_TIME |
 				(c ? DECT_VENDOR_DUE_CONTACTS : 0)));
 	b->vendor_gen[i] = c ? c->generation : 0;
+	vendor_count(b, (unsigned)i);
 	b->vendor_paged &= ~(1u << i);
 }
 
@@ -3745,6 +3777,7 @@ void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 			continue;
 		if (c && c->generation != b->vendor_gen[i]) {
 			b->vendor_gen[i] = c->generation;
+			vendor_count(b, i);
 			vendor_due(b, i, DECT_VENDOR_DUE_CONTACTS);
 		}
 		if (dect_base_link_known(b, (int)i))
@@ -4102,6 +4135,8 @@ void dect_base_time_tick(struct dect_base *b, uint64_t now)
 			b->page_want &= ~(1u << i);
 			(void)dect_base_mwi_send(b, l, (unsigned)i);
 			(void)dect_base_missed_send(b, l, (unsigned)i);
+			if (tu->with_time)
+				vendor_due(b, (unsigned)i, DECT_VENDOR_DUE_TIME);
 			vendor_send(b, l, now);
 			if (tu->with_time && base_clock(b, &dt, &off_s) &&
 			    dect_link_send_time(l, &dt) == 0) {
@@ -4818,6 +4853,7 @@ void dect_base_iwu_lines(const struct dect_base *b, struct dect_iwu *iwu,
 {
 	const char *def = b->cfg.line_name ? b->cfg.line_name : "Line 1";
 	uint32_t att = slot >= 1u && slot <= 32u ? 1u << (slot - 1u) : 0u;
+	const struct dect_vendor_ops *ops;
 	unsigned i, r;
 
 	for (i = 0; i < b->n_hs; i++)
@@ -4826,6 +4862,15 @@ void dect_base_iwu_lines(const struct dect_base *b, struct dect_iwu *iwu,
 	/* the record's own Contact List, else the base's */
 	iwu->contacts = slot && i < b->n_hs && b->rec_contacts[i]
 			? b->rec_contacts[i] : b->contacts;
+	ops = slot ? vendor_of(b, i) : NULL;
+	iwu->vendor_command = ops ? ops->list_command : NULL;
+	iwu->vendor_ctx = ops ? (void *)&b->vendor[i] : NULL;
+	if (ops && !b->prof[i].vendor_announce)
+		ops = NULL;
+	iwu->session_emc = ops ? ops->emc : 0;
+	iwu->vendor_fields = ops ? ops->fields : NULL;
+	iwu->n_vendor_fields = ops ? ops->n_fields : 0;
+	iwu->vendor_field = ops ? ops->field : NULL;
 	iwu->calls = b->call_lists;
 	for (r = 0; r < b->n_remote; r++)
 		(void)dect_iwu_add_handset(iwu, b->remote_id[r], b->remote_name[r]);
@@ -5287,6 +5332,15 @@ static int progress_for(void *ctx, const uint8_t *ipui, size_t len)
 	return b->prof[i].cc_progress_in_band ? 1 : 0;
 }
 
+/* dect_mm's question at a {LOCATE-ACCEPT}: the vendor's introduction, if the profile asks for it (vendor.announce). */
+static size_t locate_escape(void *ctx, int adopted, uint8_t *out, size_t cap)
+{
+	const struct dect_base *b = ctx;
+	const struct dect_vendor_ops *ops = adopted < 0 ? NULL : vendor_of(b, (unsigned)adopted);
+
+	return ops && ops->announce && b->prof[adopted].vendor_announce ? ops->announce(out, cap) : 0;
+}
+
 /* dect_link's question for a handset's new call: its call id. */
 static uint8_t call_id_for(void *ctx, const struct dect_link *l)
 {
@@ -5402,6 +5456,8 @@ static void link_cc_cfg(struct dect_base *b, struct dect_link *l)
 	l->progress_for = progress_for;
 	l->call_id_for = call_id_for;
 	l->call_status_ctx = b;
+	l->mm.locate_escape = locate_escape;
+	l->mm.locate_escape_ctx = b;
 	/* our one line for FP-managed selection ('None', §7.4.5.2.4) */
 	dect_cc_set_default_line(&l->cc, DECT_BASE_LINE_ID,
 				 DECT_CALLINFO_NDT_DELAY);

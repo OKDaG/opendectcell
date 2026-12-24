@@ -367,7 +367,8 @@ static unsigned entry_count(const struct dect_iwu *iwu, uint8_t list)
 	}
 }
 
-static const uint8_t *list_fields(uint8_t list, size_t *n)
+static const uint8_t *list_fields(const struct dect_iwu *iwu, uint8_t list,
+				  size_t *n)
 {
 	switch (list) {
 	case DECT_LIA_LIST_SUPPORTED:
@@ -379,6 +380,10 @@ static const uint8_t *list_fields(uint8_t list, size_t *n)
 	case DECT_LIA_LIST_SYSTEM_SETTINGS:
 		*n = sizeof(fields_system); return fields_system;
 	case DECT_LIA_LIST_CONTACTS:
+		if (iwu->vendor_fields) {
+			*n = iwu->n_vendor_fields;
+			return iwu->vendor_fields;
+		}
 		*n = sizeof(fields_contacts); return fields_contacts;
 	case DECT_LIA_LIST_MISSED:
 	case DECT_LIA_LIST_ALL_INCOMING:
@@ -723,8 +728,16 @@ static void put_entry_field(const struct dect_iwu *iwu, struct buf *b,
 			put_field(b, field, 0x40, v, v[0] == 0x04 ? 1u : 2u);
 			break;
 		}
-		default:
+		default: {
+			uint8_t v[64];
+			size_t k;
+
+			if (!iwu->vendor_field)
+				break;
+			k = iwu->vendor_field(e, field, v, sizeof(v));
+			put_field(b, field, 0x40, v, k < sizeof(v) ? k : 0);
 			break;
+		}
 		}
 		break;
 	}
@@ -850,7 +863,7 @@ static size_t wanted_fields(const struct dect_iwu *iwu, uint8_t list,
 	size_t nf, nwanted = 0, i, have, max;
 
 	(void)iwu;
-	f = list_fields(list, &nf);
+	f = list_fields(iwu, list, &nf);
 	while (n && nwanted < cap) {
 		uint8_t id = *p++;
 
@@ -931,9 +944,15 @@ static void start_session(struct dect_iwu *iwu, const uint8_t *p, size_t n,
 	iwu->sessions[slot].locked = 0;
 	put_ext(&b, slot + 1u);				/* session identifier */
 	put_ext(&b, entry_count(iwu, list));		/* total entries */
-	put(&b, 0x00);					/* undefined: no proprietary extensions */
-	put(&b, 0x00);
-	put(&b, 0x00);
+	if (list == DECT_LIA_LIST_CONTACTS && iwu->session_emc) {
+		put(&b, 0x01);				/* EMC: with that vendor's extensions */
+		put(&b, (uint8_t)(iwu->session_emc >> 8));
+		put(&b, (uint8_t)iwu->session_emc);
+	} else {
+		put(&b, 0x00);				/* undefined: no proprietary extensions */
+		put(&b, 0x00);
+		put(&b, 0x00);
+	}
 	put(&b, 0xFFu);					/* reject reason, not evaluated */
 	/*
 	 * "the FP shall confirm the sorting fields which were actually used",
@@ -1027,7 +1046,7 @@ static void query_fields(struct dect_iwu *iwu, const uint8_t *p, size_t n,
 		return;
 	}
 	/* 7.4.10.4.2.2 table 47: editable fields first, then the rest. */
-	f = list_fields((uint8_t)list, &nf);
+	f = list_fields(iwu, (uint8_t)list, &nf);
 	if (reply_begin(out, &b, DECT_LIA_QUERY_FIELDS_CFM))
 		return;
 	put_ext(&b, session);
@@ -2141,7 +2160,20 @@ void dect_iwu_handle(struct dect_iwu *iwu, const uint8_t *in, size_t in_len,
 		break;
 	default:
 		/* Confirms and acknowledgements are ours to send, not to
-		 * answer; proprietary commands (bit 8 set) get nothing. */
+		 * answer; proprietary commands (bit 8 set) are the owner's. */
+		if ((in[1] & 0x80u) && iwu->vendor_command) {
+			uint8_t r[32];
+			size_t k = iwu->vendor_command(iwu->vendor_ctx, in[1],
+						       p, n, r, sizeof(r));
+			struct buf b;
+
+			if (k && k <= sizeof(r) && !reply_begin(out, &b, r[0])) {
+				put_bytes(&b, r + 1, k - 1u);
+				emit(out, &b);
+				iwu->stats.replied++;
+				break;
+			}
+		}
 		iwu->stats.ignored++;
 		break;
 	}

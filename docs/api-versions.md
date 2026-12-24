@@ -1185,7 +1185,8 @@ calls, internal calls and calls on a side link alike. Only over the link of the 
 identity; otherwise it is paged as before. Layout change; a host and a handset that do not set it see no change. Tests: `test_base.c`, `test_profile.c`.
 
 **163.** dect_base.h, dect_profile.h, dect_proto.h, vendor/dect_vendor.h (new), 2026-12-24: **vendor modules.** New profile key `vendor.module` (`none`, `avm`; default `none`): `struct dect_hs_profile`
-gains `vendor_module`, `struct dect_base` gains `vendor` and `vendor_gen`. A module sees the NWK messages of its own handset and queues messages for it (`struct dect_vendor_ops`); a build holds only
-those named in `make VENDOR=`, by default none. `vendor_avm.c`: acknowledges the start screen message of a FRITZ!Fon, sends it its name and tells it that the Contact List changed. Layout change; a
+gains `vendor_module` and `vendor_announce` (key `vendor.announce`, default `no`: the base introduces itself as one of the vendor's in the {LOCATE-ACCEPT}), `struct dect_mm` gains `locate_escape`, `struct dect_iwu` gains `vendor_command`, `vendor_ctx`, `vendor_fields`, `n_vendor_fields`,
+`vendor_field` and `session_emc`, `struct dect_base` gains `vendor` and `vendor_gen`. A module sees the NWK messages of its own handset and queues messages for it (`struct dect_vendor_ops`); a build holds only
+those named in `make VENDOR=`, by default none. `vendor_avm.c`: acknowledges the start screen message of a FRITZ!Fon, sends it its name and the local time, tells it that the Contact List changed and serves that list with the fields it reads. Layout change; a
 host has to compile `vendor/dect_vendor.c` too; a host that does not
 call `dect_base_tick()` calls the new `dect_base_vendor_tick()` once per loop; `dect_base_main_located()` takes the time; a handset without the key sees no change. Tests: `test_vendor.c`, `test_base.c`, `test_profile.c`.

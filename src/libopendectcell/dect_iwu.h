@@ -172,6 +172,23 @@ struct dect_iwu {
 	char     fw_version[21];
 	/* The Contact List, shared by every link; NULL = not offered. */
 	struct dect_contacts *contacts;
+	/*
+	 * Optional: answers a proprietary command (bit 8 set, table 38) with
+	 * n octets after it; writes the reply from its command on, at most
+	 * cap octets, and returns its length, 0: no answer.
+	 */
+	size_t (*vendor_command)(void *ctx, uint8_t cmd, const uint8_t *in,
+				 size_t n, uint8_t *out, size_t cap);
+	void    *vendor_ctx;
+	/*
+	 * Optional: the Contact List's fields for this handset instead of the
+	 * standard's, and the value of those we do not know ourselves.
+	 */
+	const uint8_t *vendor_fields;
+	size_t   n_vendor_fields;
+	size_t (*vendor_field)(const struct dect_contact *e, uint8_t field,
+			       uint8_t *out, size_t cap);
+	uint16_t session_emc;		/* the EMC in a Contact List session's confirm (table 43), 0: none */
 	/* The call lists (01H-03H), shared likewise; NULL = not offered. */
 	struct dect_calls *calls;
 

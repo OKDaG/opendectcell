@@ -63,6 +63,7 @@ struct dect_hs_profile {
 	uint8_t feature_call_lists;
 	uint8_t feature_contacts;
 	uint8_t vendor_module;		/* DECT_VENDOR_* (vendor/dect_vendor.h) */
+	uint8_t vendor_announce;	/* 0 no, 1 yes: the module introduces the base as one of the vendor's */
 	/*
 	 * cc.name.display: the contents of <<MULTI-DISPLAY>>, with {text}
 	 * stored as FFH 01H, {len} as FFH 02H and a literal FFH as FFH FFH.

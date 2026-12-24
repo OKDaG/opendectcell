@@ -22,6 +22,7 @@
 /* what the handset is due to hear */
 #define DECT_VENDOR_DUE_NAME		0x01u
 #define DECT_VENDOR_DUE_CONTACTS	0x02u
+#define DECT_VENDOR_DUE_TIME		0x04u
 
 #define DECT_VENDOR_ACKS	4u
 #define DECT_VENDOR_NAME_MAX	64u
@@ -32,6 +33,7 @@ struct dect_vendor_hs {
 	uint8_t  due;			/* DECT_VENDOR_DUE_* */
 	char     name[DECT_VENDOR_NAME_MAX];	/* UTF-8 */
 	unsigned contacts;		/* numbers in its Contact List */
+	uint32_t clock;			/* the wall clock, local time, seconds from 1970; 0: not known */
 	/* the module's own */
 	uint8_t  seq;			/* of our last message */
 	uint8_t  current;		/* the DUE bit waiting for its acknowledgement */
@@ -45,8 +47,11 @@ struct dect_vendor_hs {
 	uint8_t  book_sum_known;
 };
 
+struct dect_contact;
+
 struct dect_vendor_ops {
 	const char *name;
+	uint16_t emc;
 	/*
 	 * A NWK message from the handset. Returns a word for the log when it
 	 * was the module's, else NULL.
@@ -60,6 +65,19 @@ struct dect_vendor_ops {
 	 */
 	size_t (*poll)(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 		       uint8_t *out, size_t cap, const char **what);
+	/*
+	 * The contents of an <<ESCAPE-TO-PROPRIETARY>> for the {LOCATE-ACCEPT}:
+	 * the base introduces itself as one of the vendor's (vendor.announce).
+	 */
+	size_t (*announce)(uint8_t *out, size_t cap);
+	/* struct dect_iwu.vendor_fields and .vendor_field, with vendor.announce */
+	const uint8_t *fields;
+	size_t   n_fields;
+	size_t (*field)(const struct dect_contact *e, uint8_t field,
+			uint8_t *out, size_t cap);
+	/* A proprietary list access command: struct dect_iwu.vendor_command, ctx is the struct dect_vendor_hs. */
+	size_t (*list_command)(void *ctx, uint8_t cmd, const uint8_t *in,
+			       size_t n, uint8_t *out, size_t cap);
 };
 
 /* The module with this number, NULL: none, or not in this build. */

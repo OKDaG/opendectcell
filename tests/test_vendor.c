@@ -5,6 +5,7 @@
  * [CR 7490/A-0024] (ours).
  */
 #include "check.h"
+#include "../src/libopendectcell/dect_contacts.h"
 #include "../src/libopendectcell/vendor/dect_vendor.h"
 
 #include <string.h>
@@ -30,10 +31,14 @@ static const char *ack(struct dect_vendor_hs *v, uint8_t seq)
 
 static void test_registry(void)
 {
+	uint8_t d[16];
+
 	CHECK(dect_vendor_ops_get(DECT_VENDOR_NONE) == NULL);
 	CHECK(dect_vendor_ops_get(99) == NULL);
 	avm = dect_vendor_ops_get(DECT_VENDOR_AVM);
 	CHECK(avm == &dect_vendor_avm);
+	CHECK_EQ(avm->announce(d, sizeof(d)), 9u);
+	CHECK_EQ(avm->announce(d, 8), 0u);
 }
 
 static void test_start_screen_is_acknowledged(void)
@@ -130,6 +135,58 @@ static void test_name_is_latin1_and_19_long(void)
 	CHECK_EQ(poll_at(&v, 0, 0, out), 10u + 1u + 19u);
 }
 
+static void test_time(void)
+{
+	/* 2026-12-24 18:14:13 */
+	static const uint8_t want[] = { 0x63, 0x62, 0x7b, 0x0a, 0x81, 0x0b, 0x74, 0x84, 0x05, 0x01, 0xf5, 0x60, 0x2d, 0x6b };
+	struct dect_vendor_hs v;
+	uint8_t out[64];
+
+	memset(&v, 0, sizeof(v));
+	dect_vendor_restart(&v, DECT_VENDOR_DUE_TIME);
+	CHECK_EQ(poll_at(&v, 0, 0, out), 0u);		/* not known: not said */
+	CHECK_EQ(dect_vendor_busy(&v), 0);
+	v.due = DECT_VENDOR_DUE_TIME;
+	v.clock = 0x6b2d60f5u;
+	CHECK_EQ(poll_at(&v, 0, 0, out), sizeof(want));
+	CHECK(memcmp(out, want, sizeof(want)) == 0);
+}
+
+static void test_contact_fields(void)
+{
+	static const uint8_t want[] = { 0x00, 'A', 'n', 'n', 'a', ' ', 'M', 'u', 's', 't', 'e', 'r' };
+	static struct dect_contact e = { .name = "Muster", .first = "Anna" };
+	uint8_t out[64];
+
+	CHECK_EQ(avm->fields[avm->n_fields - 2u], 0x80u);
+	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(out)), sizeof(want));
+	CHECK(memcmp(out, want, sizeof(want)) == 0);
+	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(want)), sizeof(want));
+	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(want) - 1u), 0u);	/* whole, or not at all */
+	CHECK_EQ(avm->field(&e, 0x81, out, sizeof(out)), 0u);
+	CHECK_EQ(avm->field(&e, 0x04, out, sizeof(out)), 0u);
+	e.melody = 3;
+	CHECK_EQ(avm->field(&e, 0x04, out, sizeof(out)), 1u);
+	e.first[0] = '\0';
+	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(out)), 7u);
+	CHECK(memcmp(out + 1, "Muster", 6) == 0);
+}
+
+static void test_list_command_answers_with_a_title(void)
+{
+	static const uint8_t session[] = { 0x81 };
+	static const uint8_t want[] = { 0x81, 0x81, 'T', 'e', 'l', 'e', 'f', 'o', 'n', 'b', 'u', 'c', 'h' };
+	struct dect_vendor_hs v;
+	uint8_t out[32];
+
+	memset(&v, 0, sizeof(v));
+	CHECK_EQ(avm->list_command(&v, 0x80, session, 1, out, sizeof(out)), sizeof(want));
+	CHECK(memcmp(out, want, sizeof(want)) == 0);
+	CHECK_EQ(avm->list_command(&v, 0x82, session, 1, out, sizeof(out)), 0u);
+	CHECK_EQ(avm->list_command(&v, 0x80, session, 0, out, sizeof(out)), 0u);
+	CHECK_EQ(avm->list_command(&v, 0x80, session, 1, out, sizeof(want) - 1u), 0u);
+}
+
 static void test_locate_says_what_it_is(void)
 {
 	/* {LOCATE-REQUEST} with the C6's escape; the identity is made up */
@@ -162,5 +219,8 @@ int main(void)
 	test_gives_up_after_four();
 	test_name_is_latin1_and_19_long();
 	test_locate_says_what_it_is();
+	test_list_command_answers_with_a_title();
+	test_time();
+	test_contact_fields();
 	return CHECK_DONE();
 }

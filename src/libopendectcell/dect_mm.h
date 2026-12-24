@@ -323,6 +323,13 @@ struct dect_mm {
 	unsigned n_held;
 	int      adopted;
 	/*
+	 * Optional: the contents of an <<ESCAPE-TO-PROPRIETARY>> for the
+	 * {LOCATE-ACCEPT} to handset `adopted` (EN 300 175-5 table 54 allows
+	 * one), at most cap octets; 0: none.
+	 */
+	size_t (*locate_escape)(void *ctx, int adopted, uint8_t *out, size_t cap);
+	void    *locate_escape_ctx;
+	/*
 	 * The record a {DETACH} named (API 155), or -1. A {DETACH} is not authenticated, so it never
 	 * adopts: it only names a handset we hold, and the base stamps that record.
 	 */

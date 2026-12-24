@@ -562,6 +562,16 @@ static size_t next_tx(struct dect_base *b)
  * vendor.module = avm: the C6's start screen message is acknowledged on a link that names nobody, its name follows once the
  * handset is known on the link, and the Contact List's change after that; nothing of it for another handset.
  */
+static int vendor_clock_at(void *ctx, struct dect_time *dt, long *off_s)
+{
+	static const struct dect_time at = { 26, 12, 24, 18, 14, 13, 4, 1 };
+
+	(void)ctx;
+	*dt = at;
+	*off_s = 3600;
+	return 1;
+}
+
 static void test_vendor_module_follows_the_profile(void)
 {
 	static const uint8_t one[] = { 0x80, 0xa8, 0x03, 0x11, 0x22, 0x33, 0x44 };
@@ -586,8 +596,37 @@ static void test_vendor_module_follows_the_profile(void)
 		dect_base_load(&b, 0);
 		b.prof[0].vendor_module = (uint8_t)module;
 
+		/* its list sessions: the module's commands, for its handset only */
+		{
+			static struct dect_iwu iwu;
+			static struct dect_iwu_out o;
+			static const uint8_t q[] = { 0xc3, 0x80, 0x81 };
+
+			memset(&iwu, 0, sizeof(iwu));
+			memset(&o, 0, sizeof(o));
+			dect_base_iwu_lines(&b, &iwu, 1);
+			dect_iwu_handle(&iwu, q, sizeof(q), &o);
+			CHECK_EQ(o.count, (unsigned)module);
+			CHECK(!module || (o.len[0] == 14u && o.msg[0][1] == 0x81u));
+			CHECK_EQ(iwu.session_emc, 0u);		/* only with vendor.announce */
+			b.prof[0].vendor_announce = 1;
+			dect_base_iwu_lines(&b, &iwu, 1);
+			CHECK_EQ(iwu.session_emc, module ? 0x0B74u : 0u);
+			b.prof[0].vendor_announce = 0;
+			memset(&o, 0, sizeof(o));
+			dect_base_iwu_lines(&b, &iwu, 2);
+			dect_iwu_handle(&iwu, q, sizeof(q), &o);
+			CHECK_EQ(o.count, 0u);
+		}
 		/* nobody named, two handsets of different kinds: no answer */
 		dect_base_conn_up(&b, 1, 0);
+		/* the introduction in the {LOCATE-ACCEPT}: only with its own key, only to that handset */
+		CHECK(b.main_link.link.mm.locate_escape != NULL);
+		CHECK_EQ(b.main_link.link.mm.locate_escape(&b, 0, tx_msg, 32), 0u);
+		b.prof[0].vendor_announce = b.prof[1].vendor_announce = 1;
+		CHECK_EQ(b.main_link.link.mm.locate_escape(&b, 0, tx_msg, 32), module ? 9u : 0u);
+		CHECK_EQ(b.main_link.link.mm.locate_escape(&b, 1, tx_msg, 32), 0u);
+		CHECK_EQ(b.main_link.link.mm.locate_escape(&b, -1, tx_msg, 32), 0u);
 		dect_link_set_tx_log(&b.main_link.link, tx_keep, NULL);
 		hs_sends(&b, 1, screen, sizeof(screen));
 		CHECK_EQ(next_tx(&b), 0u);
@@ -609,6 +648,7 @@ static void test_vendor_module_follows_the_profile(void)
 		snprintf(b.name[0], sizeof(b.name[0]), "Test");
 		dect_contacts_init(&c);
 		c.n = 2;
+		c.order[1] = 1;
 		c.e[0].n_numbers = 2;
 		c.e[1].n_numbers = 1;
 		c.generation = 7;
@@ -630,6 +670,24 @@ static void test_vendor_module_follows_the_profile(void)
 		CHECK_EQ(n, sizeof(book));
 		CHECK(memcmp(tx_msg, book, sizeof(book)) == 0);
 		CHECK_EQ(b.vendor[1].due, 0u);
+
+		/* the base's clock, in local time */
+		{
+			static const uint8_t at[] = { 0x84, 0x05, 0x03, 0xf5, 0x60, 0x2d, 0x6b };
+			const struct dect_base_ops *was = b.ops;
+			struct dect_base_ops with = *b.ops;
+
+			with.clock = vendor_clock_at;
+			b.ops = &with;
+			b.vendor[0].current = 0;
+			b.vendor[0].due = DECT_VENDOR_DUE_TIME;
+			dect_base_tick(&b, 1150, 0);
+			n = next_tx(&b);
+			CHECK_EQ(n, 14u);
+			CHECK(memcmp(tx_msg + 7, at, sizeof(at)) == 0);
+			b.ops = was;
+			b.vendor[0].current = DECT_VENDOR_DUE_CONTACTS;
+		}
 
 		/* its link goes before the acknowledgement: one page for what is left, not one per tick */
 		dect_base_conn_down(&b, 1, 0);

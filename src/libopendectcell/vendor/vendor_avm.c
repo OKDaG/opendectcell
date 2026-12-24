@@ -7,8 +7,9 @@
  *   0x88  handset: its start screen; repeated every 3 s until acknowledged
  *   0x83  either side: acknowledgement, the sequence number
  *   0x82  base: sequence number, 03H, the handset's name
+ *   0x84  base: sequence number, local time in seconds from 1970, LE32
  *   0x94  base: sequence number, a complete <<EVENTS-NOTIFICATION>>
- *   0x03  handset, in MM messages: hardware and firmware, LE16 each
+ *   0x03  either side, in MM messages: hardware and firmware, LE16 each
  *   0x0A  handset, in MM messages: checksum of its phonebook copy
  *
  * One message of ours is under way at a time: the next one waits for the
@@ -18,6 +19,7 @@
 
 #include <string.h>
 
+#include "../dect_contacts.h"
 #include "../dect_nwk.h"
 #include "../dect_time.h"
 
@@ -25,6 +27,7 @@
 #define AVM_TAG_BOOK_SUM	0x0Au
 #define AVM_TAG_TEXT		0x82u
 #define AVM_TAG_ACK		0x83u
+#define AVM_TAG_TIME		0x84u
 #define AVM_TAG_START_SCREEN	0x88u
 #define AVM_TAG_EVENT		0x94u
 #define AVM_TEXT_HS_NAME	0x03u
@@ -119,6 +122,7 @@ static const char *avm_rx(struct dect_vendor_hs *v, const uint8_t *msg,
 			}
 		} else if (h.pd == DECT_PD_MM && p[0] == AVM_TAG_VERSION &&
 			   dl >= 4u) {
+			v->book_sum_known = 0;		/* follows, if it has a copy */
 			v->hw = (uint16_t)(d[0] | d[1] << 8);
 			v->fw = (uint16_t)(d[2] | d[3] << 8);
 			what = "what it is";
@@ -141,6 +145,16 @@ static size_t avm_name(const struct dect_vendor_hs *v, uint8_t *out, size_t cap)
 	d[0] = AVM_TEXT_HS_NAME;
 	return build(out, cap, AVM_TAG_TEXT, v->seq, d,
 		     1u + latin1(d + 1, AVM_NAME_MAX, v->name));
+}
+
+static size_t avm_time(const struct dect_vendor_hs *v, uint8_t *out, size_t cap)
+{
+	uint8_t d[4];
+	unsigned k;
+
+	for (k = 0; k < sizeof(d); k++)
+		d[k] = (uint8_t)(v->clock >> (8u * k));
+	return build(out, cap, AVM_TAG_TIME, v->seq, d, sizeof(d));
 }
 
 /* The standard's list change notice, in the vendor's envelope. */
@@ -172,6 +186,11 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 		return 0;
 	if (v->fw && v->fw < AVM_FW_LIST_ACCESS)
 		v->due &= (uint8_t)~DECT_VENDOR_DUE_CONTACTS;
+	if (!v->clock) {			/* a wrong clock is worse than none */
+		v->due &= (uint8_t)~DECT_VENDOR_DUE_TIME;
+		if (v->current == DECT_VENDOR_DUE_TIME)
+			v->current = v->tries = 0;
+	}
 	if (v->current) {
 		if (now - v->sent_ms < AVM_RETRY_MS)
 			return 0;
@@ -183,8 +202,9 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 	if (!v->current) {
 		if (!v->due)
 			return 0;
-		v->current = v->due & DECT_VENDOR_DUE_NAME
-			     ? DECT_VENDOR_DUE_NAME : DECT_VENDOR_DUE_CONTACTS;
+		v->current = v->due & DECT_VENDOR_DUE_NAME ? DECT_VENDOR_DUE_NAME :
+			     v->due & DECT_VENDOR_DUE_TIME ? DECT_VENDOR_DUE_TIME :
+			     DECT_VENDOR_DUE_CONTACTS;
 		v->due &= (uint8_t)~v->current;
 		v->seq++;
 	}
@@ -194,12 +214,88 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 		*what = "its name";
 		return avm_name(v, out, cap);
 	}
+	if (v->current == DECT_VENDOR_DUE_TIME) {
+		*what = "the date and time";
+		return avm_time(v, out, cap);
+	}
 	*what = "the contacts changed";
 	return avm_contacts(v, out, cap);
 }
 
+/*
+ * What the vendor's 7490 host puts into its {LOCATE-ACCEPT}
+ * ([CR 7490/A-0024 §1.2]). Without it a FRITZ!Fon C6 refuses its phonebook:
+ * "Funktion benoetigt aktuelle FRITZ!Box".
+ */
+static size_t avm_announce(uint8_t *out, size_t cap)
+{
+	static const uint8_t d[] = { 0x81, 0x0B, 0x74, AVM_TAG_VERSION, 0x04,
+				     0xB9, 0x00, 0x37, 0x06 };
+
+	if (cap < sizeof(d))
+		return 0;
+	memcpy(out, d, sizeof(d));
+	return sizeof(d);
+}
+
+/*
+ * Command 0x80 with the session identifier: a FRITZ!Fon C6 sends it after it
+ * has read the names, and without an answer ends the session after 3 s and
+ * starts over. Observed: it shows what follows the session identifier in our
+ * 0x81 as the phonebook's title, one octet per character.
+ */
+static size_t avm_list_command(void *ctx, uint8_t cmd, const uint8_t *in,
+			       size_t n, uint8_t *out, size_t cap)
+{
+	static const char title[] = "Telefonbuch";
+	size_t len = sizeof(title) - 1u;
+
+	(void)ctx;
+	if (cmd != 0x80u || n != 1u || cap < 2u + len)
+		return 0;
+	out[0] = 0x81u;
+	out[1] = in[0];
+	memcpy(out + 2, title, len);
+	return 2u + len;
+}
+
+/*
+ * The Contact List's fields an AVM handset gets ([CR 7490/A-0024 §3.4]): the
+ * standard's name, first name, numbers and melody, and two of the vendor's.
+ * A FRITZ!Fon C6 reads only those two. Observed: it shows the text of 0x80
+ * from the second octet on; what the first one says is not known, we send 0.
+ * 0x81 is not known either, we send it empty.
+ */
+static const uint8_t avm_fields[] = { 0x01, 0x02, 0x03, 0x03, 0x03, 0x04,
+				      0x80, 0x81 };
+
+static size_t avm_field(const struct dect_contact *e, uint8_t field,
+			uint8_t *out, size_t cap)
+{
+	size_t f = strlen(e->first), n = strlen(e->name);
+
+	if (field == 0x04u && e->melody && cap) {
+		out[0] = e->melody;
+		return 1;
+	}
+	if (field != 0x80u || f + n + 2u > cap)
+		return 0;
+	*out++ = 0x00;
+	memcpy(out, e->first, f);
+	if (f && n)
+		out[f++] = ' ';
+	memcpy(out + f, e->name, n);
+	return 1u + f + n;
+}
+
 const struct dect_vendor_ops dect_vendor_avm = {
 	.name = "avm",
+	.emc = 0x0B74u,
 	.rx = avm_rx,
 	.poll = avm_poll,
+	.announce = avm_announce,
+	.list_command = avm_list_command,
+	.fields = avm_fields,
+	.n_fields = sizeof(avm_fields),
+	.field = avm_field,
 };

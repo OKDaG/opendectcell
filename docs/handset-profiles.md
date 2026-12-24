@@ -129,6 +129,7 @@ standard behaviour, what a handset without a profile gets.
 | `lists.serve` | `yes`, `no` | `yes` | answer list access (TS 102 527-3 §7.4.10); `no` = every session "list not supported" | built in |
 | `line.selection` | `auto`, `fp`, `hash` | `auto` | how a handset picks a line: `auto` = its <<CALL-INFORMATION>> (Part 3), else the FP's default line; `hash` = `#` + digit before the number (§7.4.5.2.3) | planned |
 | `vendor.module` | `none`, `avm` | `none` | the vendor's own messages, a module in `src/libopendectcell/vendor/` ([vendor-specific-support.md](vendor-specific-support.md) §3, step C); no effect in a build without it (`make VENDOR=avm`) | built in, API 163 |
+| `vendor.announce` | `yes`, `no` | `no` | with `vendor.module`: the module introduces the base as one of the vendor's in the {LOCATE-ACCEPT}. For handsets that refuse a function to any other base | built in, API 163 |
 | `notify` | `auto`, `on`, `off` | `auto` | events notifications ({FACILITY} <<EVENTS-NOTIFICATION>>, §7.4.1); `auto` = to Part 3 handsets | built in since `80d40b7` |
 
 ### 5.3 What the handset reports

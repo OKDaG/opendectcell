@@ -87,6 +87,8 @@ static const struct key keys[] = {
 	  0, 0, 1, "feature", "Contacts" },
 	{ "vendor.module", T_WORDS, OFF(vendor_module), "none|avm",
 	  0, 0, 0, "feature", "The vendor's own messages (a build may not have them)" },
+	{ "vendor.announce", T_WORDS, OFF(vendor_announce), YN, 0, 0, 0,
+	  "feature", "Introduce the base as one of the vendor's (needs vendor.module)" },
 };
 #define N_KEYS (sizeof(keys) / sizeof(keys[0]))
 

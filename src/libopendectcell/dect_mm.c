@@ -798,6 +798,16 @@ static void send_locate_accept(struct dect_mm *mm, const uint8_t *la, size_t la_
 		off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
 				      DECT_IE_DURATION, dur, sizeof(dur));
 	}
+	if (mm->locate_escape) {
+		uint8_t esc[32];
+		size_t n = mm->locate_escape(mm->locate_escape_ctx, mm->adopted,
+					     esc, sizeof(esc));
+
+		if (n && n <= sizeof(esc))
+			off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
+					      DECT_IE_ESCAPE_TO_PROPRIETARY,
+					      esc, n);
+	}
 	off = put_codec_list(mm, b, off);	/* TS 102 527-1 7.3.1 */
 	txq_commit(mm, idx, off);
 	mm->stats.located++;

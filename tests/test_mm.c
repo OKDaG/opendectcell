@@ -2097,6 +2097,42 @@ static void test_locate_validity_adds_a_duration(void)
 	}
 }
 
+static size_t give_escape(void *ctx, int adopted, uint8_t *out, size_t cap)
+{
+	(void)adopted;
+	CHECK(cap >= 4u);
+	memcpy(out, "\x81\x01\x02\x03", 4);
+	return *(size_t *)ctx;
+}
+
+/* The owner's <<ESCAPE-TO-PROPRIETARY>>, in the order of the element ids: before <<CODEC-LIST>>. */
+static void test_locate_accept_carries_the_owners_escape(void)
+{
+	static const uint8_t ours[] = { 0x80, 0xa8, 0x02, 0x11, 0x22, 0x33 };
+	static const uint8_t esc[] = { DECT_IE_ESCAPE_TO_PROPRIETARY, 0x04, 0x81, 0x01, 0x02, 0x03, DECT_IE_CODEC_LIST };
+	struct dect_mm_cfg cfg = { .pin = "1234", .rfpi = { 1, 2, 3, 4, 5 } };
+	struct dect_mm mm;
+	uint8_t buf[64], out[64];
+	const uint8_t *e;
+	size_t n, len, give;
+
+	for (give = 0; give <= 4u; give += 4u) {
+		dect_mm_init(&mm, &cfg);
+		mm.locate_escape = give_escape;
+		mm.locate_escape_ctx = &give;
+		memcpy(mm.port_id, ours, sizeof(ours));
+		mm.port_id_len = sizeof(ours);
+		n = locate_ti(buf, sizeof(buf), 0, ours, sizeof(ours));
+		dect_mm_rx(&mm, buf, n, NULL, NULL);
+		n = dect_mm_poll(&mm, out, sizeof(out));
+		CHECK_EQ(msg_type_of(out, n), DECT_MM_LOCATE_ACCEPT);
+		e = dect_nwk_find_ie(&out[2], n - 2, DECT_IE_ESCAPE_TO_PROPRIETARY, &len);
+		CHECK_EQ(e != NULL, give != 0);
+		if (e)
+			CHECK(memcmp(e - 2, esc, sizeof(esc)) == 0);
+	}
+}
+
 /* EN 300 175-6 annex C, its example: 00012 0000137 9 */
 static void test_ipei_text(void)
 {
@@ -2207,6 +2243,7 @@ int main(void)
 	test_registration_policy();
 	test_deferred_locate_for_a_roamer();
 	test_locate_validity_adds_a_duration();
+	test_locate_accept_carries_the_owners_escape();
 	test_locate_request_without_identity_is_rejected();
 	test_locate_request_with_no_subscription_is_rejected();
 	test_failed_registration_keeps_the_held_identity();
