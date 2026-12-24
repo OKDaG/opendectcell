@@ -1243,8 +1243,7 @@ static void pump(struct dect_base *b, struct dect_base_link *bl)
 int dect_base_link_use(const struct dect_link *l)
 {
 	if (dect_cc_busy(&l->cc))
-		return (l->cc.peer_basic_service >> 4) == 0x2u && !l->cc.incoming
-		       ? 1 : 2;
+		return dect_cc_is_service(&l->cc) ? 1 : 2;
 	if (l->mm.state == DECT_MM_WAIT_AUTH || l->mm.ident_pending ||
 	    l->mm.cipher_state == DECT_MM_CIPHER_WAIT_REPLY ||
 	    dect_mm_locate_pending(&l->mm, NULL, NULL))
@@ -3684,6 +3683,32 @@ static uint32_t vendor_clock(struct dect_base *b)
 	return ((days * 24u + dt.hour) * 60u + dt.minute) * 60u + dt.second;
 }
 
+/* The missed calls and the messages waiting for record i, for its module; 1: they changed. */
+static int vendor_news(struct dect_base *b, unsigned i)
+{
+	struct dect_vendor_hs *v = &b->vendor[i];
+	const struct dect_base_notice *t = &b->note[i];
+	uint8_t lines = dect_base_hs_lines(b, i);
+	unsigned n, missed = 0, messages = 0;
+	int changed;
+
+	for (n = 1; n <= 2u; n++) {
+		uint8_t bit = (uint8_t)(1u << (n - 1u));
+
+		if (b->call_lists && (lines & bit))
+			missed += dect_calls_missed_unread(b->call_lists,
+							   dect_base_slot(b, i), n);
+		if (t->mwi_known & bit)
+			messages += t->mwi[n - 1u];
+	}
+	changed = missed != v->missed || messages != v->messages ||
+		  !t->mwi_known != !v->mailbox;
+	v->missed = missed;
+	v->messages = messages;
+	v->mailbox = t->mwi_known != 0;
+	return changed;
+}
+
 /* What the module of link l's handset has to say, onto the link. */
 static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
 {
@@ -3748,11 +3773,31 @@ static void vendor_locate(struct dect_base *b, const struct dect_link *l)
 	if (i < 0 || !vendor_of(b, (unsigned)i))
 		return;
 	c = vendor_contacts(b, (unsigned)i);
+	{
+		const struct dect_vendor_ops *ops = vendor_of(b, (unsigned)i);
+		struct dect_vendor_hs *v = &b->vendor[i];
+		uint8_t sum[4];
+
+		if (c && v->book_sum_known && ops->book_sum) {
+			ops->book_sum(c, sum);
+			if (!memcmp(sum, v->book_sum, sizeof(sum))) {
+				dect_base_log(b, "vendor: DECT %u: its phonebook "
+					      "copy is current",
+					      dect_base_slot(b, (unsigned)i));
+				b->vendor_gen[i] = c->generation;
+				c = NULL;		/* nothing to say */
+			}
+		}
+	}
 	dect_vendor_restart(&b->vendor[i], (uint8_t)(DECT_VENDOR_DUE_NAME |
 				DECT_VENDOR_DUE_TIME |
+				DECT_VENDOR_DUE_COUNTERS |
+				DECT_VENDOR_DUE_MAILBOX |
 				(c ? DECT_VENDOR_DUE_CONTACTS : 0)));
-	b->vendor_gen[i] = c ? c->generation : 0;
+	if (c)
+		b->vendor_gen[i] = c->generation;
 	vendor_count(b, (unsigned)i);
+	(void)vendor_news(b, (unsigned)i);
 	b->vendor_paged &= ~(1u << i);
 }
 
@@ -3767,7 +3812,11 @@ static void vendor_due(struct dect_base *b, unsigned i, uint8_t due)
 
 void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 {
+	int news = now >= b->vendor_news_at;	/* a look once a second */
 	unsigned i, k;
+
+	if (news)
+		b->vendor_news_at = now + 1000u;
 
 	for (i = 0; i < b->n_hs; i++) {
 		const struct dect_contacts *c = vendor_contacts(b, i);
@@ -3780,6 +3829,9 @@ void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 			vendor_count(b, i);
 			vendor_due(b, i, DECT_VENDOR_DUE_CONTACTS);
 		}
+		if (news && vendor_news(b, i))
+			vendor_due(b, i, DECT_VENDOR_DUE_COUNTERS |
+					 DECT_VENDOR_DUE_MAILBOX);
 		if (dect_base_link_known(b, (int)i))
 			continue;
 		/* the link went before the acknowledgement: say it again */
@@ -4395,7 +4447,7 @@ int dect_base_slot_in_call(const struct dect_base *b, unsigned slot)
 
 		if (i >= 0 && dect_base_slot(b, (unsigned)i) == slot &&
 		    dect_cc_busy(&ls[k]->cc) &&
-		    (ls[k]->cc.peer_basic_service >> 4) != 0x2u)
+		    !dect_cc_is_service(&ls[k]->cc))
 			return 1;
 	}
 	return 0;
@@ -4871,6 +4923,7 @@ void dect_base_iwu_lines(const struct dect_base *b, struct dect_iwu *iwu,
 	iwu->vendor_fields = ops ? ops->fields : NULL;
 	iwu->n_vendor_fields = ops ? ops->n_fields : 0;
 	iwu->vendor_field = ops ? ops->field : NULL;
+	iwu->vendor_service = ops ? ops->service : NULL;
 	iwu->calls = b->call_lists;
 	for (r = 0; r < b->n_remote; r++)
 		(void)dect_iwu_add_handset(iwu, b->remote_id[r], b->remote_name[r]);

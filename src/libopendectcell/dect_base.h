@@ -665,6 +665,7 @@ struct dect_base {
 	/* its vendor module's state (prof[i].vendor_module), and the Contact List's generation it was told of */
 	struct dect_vendor_hs vendor[DECT_BASE_HS_MAX];
 	unsigned vendor_gen[DECT_BASE_HS_MAX];
+	uint64_t vendor_news_at;	/* when to count missed calls and messages next */
 	uint32_t vendor_paged;		/* bit i: paged once for what its module still has to say */
 	unsigned n_hs;			/* records in use, hs[0] first */
 	unsigned cur;			/* the current one */

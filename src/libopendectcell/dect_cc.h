@@ -201,6 +201,16 @@ struct dect_cc {
 	 */
 	uint8_t  list_number;
 	/*
+	 * A vendor's service call (dect_iwu.vendor_service): 1 = served, 2 =
+	 * connected too. No speech, no digits; it ends after 60 s without a
+	 * message from the handset, or becomes a normal call to the number the
+	 * vendor's module names. service_esc: the escape of the {CC-SETUP},
+	 * for the next tick, when the owner knows whose call it is.
+	 */
+	uint8_t  service;
+	uint8_t  service_esc[24];
+	uint8_t  service_esc_len;
+	/*
 	 * The line of a handset-placed call (TS 102 527-3 §7.4.5.2): what
 	 * the handset chose in <<CALL-INFORMATION>> (DECT_CC_LINE_UNSET if
 	 * nothing yet, DECT_CALLINFO_LINE_NONE for 'None'), and whether our
@@ -552,6 +562,9 @@ void dect_cc_set_callinfo(struct dect_cc *cc, const struct dect_callinfo *ci);
  * the transaction, and the handset's CC-CONNECT then goes unanswered.
  */
 int dect_cc_busy(const struct dect_cc *cc);
+
+/* The handset's call is one without speech, list access or a vendor's service call: it gives way to a ring. */
+int dect_cc_is_service(const struct dect_cc *cc);
 
 /*
  * Queue a {CC-INFO} on the call in progress carrying `ies` as its

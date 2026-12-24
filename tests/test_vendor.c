@@ -6,8 +6,10 @@
  */
 #include "check.h"
 #include "../src/libopendectcell/dect_contacts.h"
+#include "../src/libopendectcell/dect_iwu.h"
 #include "../src/libopendectcell/vendor/dect_vendor.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static const struct dect_vendor_ops *avm;
@@ -135,6 +137,31 @@ static void test_name_is_latin1_and_19_long(void)
 	CHECK_EQ(poll_at(&v, 0, 0, out), 10u + 1u + 19u);
 }
 
+static void test_counters_and_mailbox(void)
+{
+	static const uint8_t want[] = { 0x63, 0x62, 0x7b, 0x19, 0x81, 0x0b, 0x74, 0x81, 0x14, 0x01, 0x00, 0x01, 0x02, 0x02, 0xff,
+		0x03, 0x00, 0x04, 0x00, 0x05, 0x00, 0x06, 0x00, 0x07, 0x00, 0x08, 0x00, 0x09, 0x00 };
+	static const uint8_t none[] = { 0x63, 0x62, 0x7b, 0x07, 0x81, 0x0b, 0x74, 0x82, 0x02, 0x02, 0x0b };
+	struct dect_vendor_hs v;
+	uint8_t out[64];
+
+	memset(&v, 0, sizeof(v));
+	v.messages = 2;
+	v.missed = 300;
+	v.contacts = 1;
+	dect_vendor_restart(&v, DECT_VENDOR_DUE_CONTACTS | DECT_VENDOR_DUE_MAILBOX | DECT_VENDOR_DUE_COUNTERS);
+	CHECK_EQ(poll_at(&v, 0, 0, out), sizeof(want));
+	CHECK(memcmp(out, want, sizeof(want)) == 0);
+	(void)ack(&v, 1);
+	CHECK_EQ(poll_at(&v, 1, 0, out), sizeof(none));
+	CHECK(memcmp(out, none, sizeof(none)) == 0);
+	v.mailbox = 1;
+	CHECK_EQ(poll_at(&v, 20001, 0, out), sizeof(none));	/* again, with what is true now */
+	CHECK_EQ(out[10], 0x07u);
+	(void)ack(&v, 2);
+	CHECK_EQ(v.due, DECT_VENDOR_DUE_CONTACTS);
+}
+
 static void test_time(void)
 {
 	/* 2026-12-24 18:14:13 */
@@ -152,23 +179,127 @@ static void test_time(void)
 	CHECK(memcmp(out, want, sizeof(want)) == 0);
 }
 
+/* the three contacts whose checksums [CR 7490/A-0025] works out */
+static const struct dect_contacts *three(const char *annas)
+{
+	static struct dect_contacts c;
+	static const char *const who[][2] = {
+		{ "\303\204rmel", "\303\234te" }, { "Beispiel", "Bernd" }, { "Muster", "Anna" },
+	};
+	unsigned i;
+
+	dect_contacts_init(&c);
+	for (i = 0; i < 3u; i++) {
+		strcpy(c.e[i].name, who[i][0]);
+		strcpy(c.e[i].first, who[i][1]);
+		c.order[i] = (uint16_t)i;
+	}
+	c.n = 3;
+	if (annas) {
+		c.e[2].n_numbers = 1;
+		strcpy(c.e[2].numbers[0].digits, annas);
+	}
+	return &c;
+}
+
+static void test_book_sum(void)
+{
+	static const uint8_t none[] = { 0xce, 0x01, 0xd0, 0xc2 }, one[] = { 0x2a, 0x21, 0xf5, 0xf8 };
+	uint8_t sum[4];
+
+	avm->book_sum(three(NULL), sum);
+	CHECK(memcmp(sum, none, 4) == 0);
+	avm->book_sum(three("0301234567"), sum);
+	CHECK(memcmp(sum, one, 4) == 0);
+	avm->book_sum(three("0301234567#"), sum);
+	CHECK(memcmp(sum, one, 4) == 0);
+}
+
+static int serve(struct dect_vendor_hs *v, const struct dect_contacts *c, const uint8_t *in, size_t n,
+		 struct dect_iwu_service *act)
+{
+	memset(act, 0, sizeof(*act));
+	return avm->service(v, c, in, n, act);
+}
+
+static void test_phonebook_service(void)
+{
+	static const uint8_t open[] = { 0x81, 0x0b, 0x74, 0x80, 0x01, 0x27 };
+	static const uint8_t book[] = { 0x81, 0x0b, 0x74, 0x01, 0x03, 0x01, 0x01, 0x06, 0x80, 0x01, 0x45 };
+	static const uint8_t other[] = { 0x81, 0x0b, 0x74, 0x04, 0x01, 0x00 };
+	static const uint8_t keys[] = { 0x81, 0x0b, 0x74, 0x1a, 0x02, 0x8a, 0xa1 };
+	static const uint8_t back[] = { 0x81, 0x0b, 0x74, 0x80, 0x01, 0x45 };
+	uint8_t call[] = { 0x81, 0x0b, 0x74, 0x3f, 0x05, 0x02, 0x00, 0x30, 0x94, 0x80, 0x80, 0x01, 0x46 };
+	uint8_t second[] = { 0x81, 0x0b, 0x74, 0x3f, 0x07, 0x02, 0x00, 0x30, 0x94, 0x80, 0x01, 0x00, 0x80, 0x01, 0x46 };
+	const struct dect_contacts *c = three("0301234567");
+	struct dect_vendor_hs v;
+	struct dect_iwu_service act;
+	size_t n;
+
+	memset(&v, 0, sizeof(v));
+	CHECK_EQ(serve(&v, c, open, sizeof(open), &act), 1);
+	CHECK(!act.connect && !act.n_info && !act.number[0]);
+	CHECK_EQ(serve(&v, c, book, sizeof(book), &act), 1);
+	CHECK_EQ(act.connect, 1u);
+	CHECK_EQ(serve(&v, c, other, sizeof(other), &act), 0);
+	CHECK_EQ(serve(&v, c, call, sizeof(call), &act), 1);
+	CHECK(strcmp(act.number, "0301234567") == 0);
+	CHECK_EQ(act.n_info, 1u);
+	CHECK(act.info_len[0] == sizeof(keys) && memcmp(act.info[0], keys, sizeof(keys)) == 0);
+	call[5] = 0;				/* another place in the list: the name counts */
+	CHECK_EQ(serve(&v, c, call, sizeof(call), &act), 1);
+	CHECK(strcmp(act.number, "0301234567") == 0);
+	CHECK_EQ(serve(&v, c, second, sizeof(second), &act), 1);	/* it has one number only */
+	CHECK_EQ(act.number[0], 0);
+	CHECK_EQ(v.due, 0u);
+	call[9] = 0x83;				/* a key we do not serve: back to its phonebook */
+	CHECK_EQ(serve(&v, c, call, sizeof(call), &act), 1);
+	CHECK(!act.number[0] && act.n_info == 2u);
+	CHECK(act.info_len[1] == sizeof(back) && memcmp(act.info[1], back, sizeof(back)) == 0);
+	call[9] = 0x80;
+	call[7] = 0x31;				/* nobody of that name: it has to read the list again */
+	CHECK_EQ(serve(&v, c, call, sizeof(call), &act), 1);
+	CHECK(!act.number[0] && act.n_info == 2u);
+	CHECK_EQ(v.due, DECT_VENDOR_DUE_CONTACTS);
+	CHECK_EQ(serve(&v, NULL, call, sizeof(call), &act), 1);
+	CHECK_EQ(act.number[0], 0);
+	for (n = 0; n < sizeof(call); n++) {	/* cut short: never read beyond */
+		uint8_t *cut = malloc(n + 1u);
+
+		memcpy(cut, call, n);
+		(void)serve(&v, c, cut, n, &act);
+		CHECK_EQ(act.number[0], 0);
+		free(cut);
+	}
+}
+
 static void test_contact_fields(void)
 {
-	static const uint8_t want[] = { 0x00, 'A', 'n', 'n', 'a', ' ', 'M', 'u', 's', 't', 'e', 'r' };
-	static struct dect_contact e = { .name = "Muster", .first = "Anna" };
-	uint8_t out[64];
+	static const uint8_t want[] = { ' ', 'A', 'n', 'n', 'a', ' ', 'M', 'u', 's', 't', 'e', 'r' };
+	static const uint8_t numbers[] = { '0', '1', 0, '0', '2', 0 };
+	static struct dect_contact e = { .name = "Muster", .first = "Anna", .n_numbers = 3,
+		.numbers = { { 0, "01" }, { 0, "03*" }, { 0, "02#" } } };
+	uint8_t out[64], props = 0x40;
 
 	CHECK_EQ(avm->fields[avm->n_fields - 2u], 0x80u);
-	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(out)), sizeof(want));
+	CHECK_EQ(avm->field(&e, 0x81, &props, out, sizeof(out)), sizeof(numbers));
+	CHECK(memcmp(out, numbers, sizeof(numbers)) == 0);
+	CHECK_EQ(props, 0x40u);
+	CHECK_EQ(avm->field(&e, 0x80, &props, out, sizeof(out)), sizeof(want));
 	CHECK(memcmp(out, want, sizeof(want)) == 0);
-	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(want)), sizeof(want));
-	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(want) - 1u), 0u);	/* whole, or not at all */
-	CHECK_EQ(avm->field(&e, 0x81, out, sizeof(out)), 0u);
-	CHECK_EQ(avm->field(&e, 0x04, out, sizeof(out)), 0u);
+	CHECK_EQ(props, 0x60u);					/* more than one number */
+	e.n_numbers = 1;
+	props = 0x40;
+	CHECK_EQ(avm->field(&e, 0x80, &props, out, sizeof(want)), sizeof(want));
+	CHECK_EQ(props, 0x40u);
+	CHECK_EQ(avm->field(&e, 0x80, &props, out, sizeof(want) - 1u), 0u);	/* whole, or not at all */
+	e.n_numbers = 0;
+	CHECK_EQ(avm->field(&e, 0x81, &props, out, sizeof(out)), 0u);
+	CHECK_EQ(avm->field(&e, 0x04, &props, out, sizeof(out)), 0u);
 	e.melody = 3;
-	CHECK_EQ(avm->field(&e, 0x04, out, sizeof(out)), 1u);
+	CHECK_EQ(avm->field(&e, 0x04, &props, out, sizeof(out)), 1u);
 	e.first[0] = '\0';
-	CHECK_EQ(avm->field(&e, 0x80, out, sizeof(out)), 7u);
+	CHECK_EQ(avm->field(&e, 0x80, &props, out, sizeof(out)), 7u);
 	CHECK(memcmp(out + 1, "Muster", 6) == 0);
 }
 
@@ -221,6 +352,9 @@ int main(void)
 	test_locate_says_what_it_is();
 	test_list_command_answers_with_a_title();
 	test_time();
+	test_counters_and_mailbox();
 	test_contact_fields();
+	test_book_sum();
+	test_phonebook_service();
 	return CHECK_DONE();
 }

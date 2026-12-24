@@ -160,6 +160,16 @@ struct dect_iwu_line {
 	uint32_t attached;		/* used when !all_handsets */
 };
 
+/* What a service call wants done, in this order. */
+struct dect_iwu_service {
+	uint8_t connect;		/* {CC-CONNECT}, once */
+	uint8_t n_info;			/* {CC-INFO}s with an escape's contents */
+	uint8_t info_len[2];
+	uint8_t info[2][16];
+	char    number[33];		/* the call becomes a normal one to this number */
+	uint8_t release;		/* {CC-RELEASE}, reason "normal" */
+};
+
 struct dect_iwu {
 	/* The data behind the three lists; the owner fills these in. */
 	struct dect_iwu_handset handsets[DECT_IWU_HANDSETS];
@@ -187,7 +197,17 @@ struct dect_iwu {
 	const uint8_t *vendor_fields;
 	size_t   n_vendor_fields;
 	size_t (*vendor_field)(const struct dect_contact *e, uint8_t field,
-			       uint8_t *out, size_t cap);
+			       uint8_t *props, uint8_t *out, size_t cap);
+	/*
+	 * Optional, for dect_cc: the vendor's service calls, with which its
+	 * handset works on these contacts. Gets the contents of an
+	 * <<ESCAPE-TO-PROPRIETARY>> in the handset's {CC-SETUP} or {CC-INFO}
+	 * before there is a speech call; 1: it is such a call, do as *act
+	 * says, 0: not the vendor's.
+	 */
+	int (*vendor_service)(void *ctx, const struct dect_contacts *c,
+			      const uint8_t *esc, size_t n,
+			      struct dect_iwu_service *act);
 	uint16_t session_emc;		/* the EMC in a Contact List session's confirm (table 43), 0: none */
 	/* The call lists (01H-03H), shared likewise; NULL = not offered. */
 	struct dect_calls *calls;

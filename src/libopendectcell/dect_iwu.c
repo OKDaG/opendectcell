@@ -729,13 +729,13 @@ static void put_entry_field(const struct dect_iwu *iwu, struct buf *b,
 			break;
 		}
 		default: {
-			uint8_t v[64];
+			uint8_t v[128], props = 0x40;
 			size_t k;
 
 			if (!iwu->vendor_field)
 				break;
-			k = iwu->vendor_field(e, field, v, sizeof(v));
-			put_field(b, field, 0x40, v, k < sizeof(v) ? k : 0);
+			k = iwu->vendor_field(e, field, &props, v, sizeof(v));
+			put_field(b, field, props, v, k <= sizeof(v) ? k : 0);
 			break;
 		}
 		}

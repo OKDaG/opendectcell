@@ -501,8 +501,17 @@ int dect_cc_peer_is(const struct dect_cc *cc, const uint8_t *port_id,
  * service nibble says. DECT_CC_SVC_NONE is 0xFF, whose class nibble is
  * reserved, so an absent element falls through to 0 on its own.
  */
+int dect_cc_is_service(const struct dect_cc *cc)
+{
+	return !cc->incoming &&
+	       (cc->service || dect_call_class(cc->peer_basic_service) ==
+			       DECT_CALL_CLASS_LIA);
+}
+
 int dect_cc_peer_is_speech(const struct dect_cc *cc)
 {
+	if (cc->service)
+		return 0;
 	switch (dect_call_class(cc->peer_basic_service)) {
 	case DECT_CALL_CLASS_NORMAL:
 	case DECT_CALL_CLASS_INTERNAL:
@@ -1078,6 +1087,68 @@ int dect_cc_accept(struct dect_cc *cc)
 	return dect_cc_connect(cc);
 }
 
+/*
+ * A vendor's service call: {CC-SETUP-ACK}, {CC-CONNECT} when the handset is
+ * ready, then its keys in {CC-INFO} ([CR 7490/A-0025 §1.1]). The module says
+ * what to do; 1 if the escape was one of such a call.
+ */
+static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
+{
+	static const uint8_t g726[] = { CODEC_NEGOTIATION, CODEC_ID_G726, 0x00,
+					0x04u | CODEC_LAST };
+	struct dect_iwu_service act;
+	unsigned i, idx;
+	uint8_t *b;
+	size_t off;
+
+	if (cc->incoming || !cc->iwu.vendor_service ||
+	    (!cc->service && (cc->state != DECT_CC_ST_OVERLAP || cc->keypad_len)))
+		return 0;
+	memset(&act, 0, sizeof(act));
+	if (!cc->iwu.vendor_service(cc->iwu.vendor_ctx, cc->iwu.contacts, esc,
+				    n, &act))
+		return cc->service != 0;
+	if (!cc->service)
+		cc->service = 1;
+	if (act.connect && cc->service == 1u && (b = txq_slot(cc, &idx))) {
+		off = dect_nwk_build_hdr(b, DECT_LAPC_MSG_MAX, DECT_PD_CC,
+					 DECT_TI_RESPONDER, cc->ti_value,
+					 DECT_CC_CONNECT);
+		if (off)
+			off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
+					      DECT_IE_CODEC_LIST, g726,
+					      sizeof(g726));
+		if (off) {
+			txq_commit(cc, idx, off);
+			cc->chosen_codec = CODEC_ID_G726;
+			cc->service = 2;
+			cc->state = DECT_CC_ST_ACTIVE;
+		}
+	}
+	for (i = 0; i < act.n_info && i < 2u; i++) {
+		uint8_t ie[2 + sizeof(act.info[0])];
+
+		ie[0] = DECT_IE_ESCAPE_TO_PROPRIETARY;
+		ie[1] = act.info_len[i];
+		memcpy(ie + 2, act.info[i], act.info_len[i]);
+		(void)dect_cc_info(cc, ie, 2u + act.info_len[i]);
+	}
+	if (act.number[0]) {
+		cc->keypad_len = strlen(act.number);
+		if (cc->keypad_len > sizeof(cc->keypad))
+			cc->keypad_len = sizeof(cc->keypad);
+		memcpy(cc->keypad, act.number, cc->keypad_len);
+		cc->list_number = 1;		/* complete: route it */
+		cc->proceeded = 1;
+		cc->answered = 0;
+		cc->service = 0;
+		cc->state = DECT_CC_ST_PROCEEDING;
+	} else if (act.release) {
+		(void)dect_cc_release_reason(cc, 0x00u);
+	}
+	return 1;
+}
+
 static void on_release(struct dect_cc *cc)
 {
 	queue_msg(cc, cc->ti_flag, DECT_CC_RELEASE_COM);
@@ -1094,6 +1165,10 @@ static void on_release(struct dect_cc *cc)
 
 /* EN 300 175-5 A.1: F<CC.01>, overlap sending, 20 s. */
 #define CC_OVERLAP_TIMER_MS	20000u
+
+/* a vendor's service call without a message ([CR 7490/A-0025 §1.3]) */
+#define CC_SERVICE_TIMER_MS	60000u
+#define RELEASE_REASON_SERVICE_IDLE	0x1Fu
 
 #define CC_RELEASE_TIMER_MS	36000u	/* <CC.02>, EN 300 175-5 A.1 */
 
@@ -1130,9 +1205,17 @@ void dect_cc_tick(struct dect_cc *cc, uint64_t now_ms)
 		cc->busy_notified = 0;		/* the handset hung up first */
 		cc->busy_deadline_ms = 0;
 	}
-	if (cc->state == DECT_CC_ST_OVERLAP) {
+	if (cc->service_esc_len) {
+		size_t n = cc->service_esc_len;
+
+		cc->service_esc_len = 0;
+		(void)service_call(cc, cc->service_esc, n);
+	}
+	if (cc->state == DECT_CC_ST_OVERLAP ||
+	    (cc->service && cc->state == DECT_CC_ST_ACTIVE)) {
 		if (!cc->overlap_deadline_ms) {
-			cc->overlap_deadline_ms = now_ms + CC_OVERLAP_TIMER_MS;
+			cc->overlap_deadline_ms = now_ms +
+				(cc->service ? CC_SERVICE_TIMER_MS : CC_OVERLAP_TIMER_MS);
 		} else if (now_ms >= cc->overlap_deadline_ms) {
 			/*
 			 * GAP 8.3.2.3 and EN 300 175-5 9.3.1.5: the NORMAL
@@ -1140,11 +1223,13 @@ void dect_cc_tick(struct dect_cc *cc, uint64_t now_ms)
 			 * pending until the handset's {CC-RELEASE-COM}.
 			 */
 			cc->overlap_deadline_ms = 0;
-			queue_release_msg(cc, DECT_CC_RELEASE,
+			queue_release_msg(cc, DECT_CC_RELEASE, cc->service ?
+					  RELEASE_REASON_SERVICE_IDLE :
 					  RELEASE_REASON_TIMER_EXPIRY);
 			cc->state = DECT_CC_ST_RELEASED;
 			cc->stats.released++;
-			cc->stats.overlap_timeouts++;
+			if (!cc->service)
+				cc->stats.overlap_timeouts++;
 			cc->release_armed = 1;		/* <CC.02> */
 			cc->release_deadline_ms = 0;
 		}
@@ -1348,6 +1433,8 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 
 	switch (h.msg_type) {
 	case DECT_CC_SETUP: {
+		const uint8_t *esc;
+		size_t esc_n;
 		int svc;
 
 		/*
@@ -1366,6 +1453,16 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 		 * link -- is a new call. RELEASED stays visible as "call ended"
 		 * until then.
 		 */
+		/*
+		 * Observed on a FRITZ!Fon C6: a key in its phonebook starts the
+		 * service call anew on the same transaction, without a release
+		 * of the one before, and waits 20 s for the answer. LAPC has
+		 * filtered retransmissions, so this one replaces the old.
+		 */
+		if (cc->service && our_transaction(cc, &h)) {
+			cc->service = 0;
+			cc->state = DECT_CC_ST_NULL;
+		}
 		if (cc->state == DECT_CC_ST_NULL ||
 		    cc->state == DECT_CC_ST_RELEASED) {
 			if (setup_from_stranger(cc, &h, ies, ies_len)) {
@@ -1397,6 +1494,14 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			}
 			dect_cc_clear_keypad(cc);	/* digits are per call */
 			cc->list_number = 0;
+			cc->service = 0;
+			cc->service_esc_len = 0;
+			esc = dect_nwk_find_ie(ies, ies_len,
+					       DECT_IE_ESCAPE_TO_PROPRIETARY, &esc_n);
+			if (esc && esc_n <= sizeof(cc->service_esc)) {
+				memcpy(cc->service_esc, esc, esc_n);
+				cc->service_esc_len = (uint8_t)esc_n;
+			}
 			cc->busy_notified = 0;
 			cc->peer_line = DECT_CC_LINE_UNSET;
 			cc->line_confirmed = 0;
@@ -1553,8 +1658,14 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 		    cc->state == DECT_CC_ST_ACTIVE ||
 		    cc->state == DECT_CC_ST_OVERLAP ||
 		    cc->state == DECT_CC_ST_PROCEEDING) {
-			size_t before = cc->keypad_len;
+			size_t before = cc->keypad_len, esc_n;
+			const uint8_t *esc = dect_nwk_find_ie(ies, ies_len,
+					DECT_IE_ESCAPE_TO_PROPRIETARY, &esc_n);
 
+			if (cc->service)
+				cc->overlap_deadline_ms = 0;	/* restart */
+			if (esc && service_call(cc, esc, esc_n))
+				break;
 			if (control_code(cc, ies, ies_len))
 				break;
 			learn_keypad(cc, ies, ies_len);

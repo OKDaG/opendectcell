@@ -686,6 +686,21 @@ static void test_vendor_module_follows_the_profile(void)
 			CHECK_EQ(n, 14u);
 			CHECK(memcmp(tx_msg + 7, at, sizeof(at)) == 0);
 			b.ops = was;
+
+			/* a voice message: the handset hears the new count, a second later at most */
+			b.vendor[0].current = 0;
+			b.note[0].mwi_known = 1;
+			b.note[0].mwi[0] = 3;
+			b.vendor_news_at = 1160;
+			dect_base_tick(&b, 1155, 0);
+			CHECK_EQ(next_tx(&b), 0u);
+			dect_base_tick(&b, 1160, 0);
+			n = next_tx(&b);
+			CHECK_EQ(n, 29u);
+			CHECK(tx_msg[7] == 0x81u && tx_msg[11] == 1u && tx_msg[12] == 3u);
+			CHECK_EQ(b.vendor[0].due, DECT_VENDOR_DUE_MAILBOX);
+			CHECK_EQ(b.vendor[1].due, 0u);
+			b.vendor[0].due = 0;
 			b.vendor[0].current = DECT_VENDOR_DUE_CONTACTS;
 		}
 

@@ -3124,8 +3124,140 @@ static void test_busy_link_refuses_speech_and_takes_list_access(void)
 	CHECK_EQ(cc.stats.rejected_busy, 0u);
 }
 
+/* A vendor's service call: the escape's last octet says what the "module" wants. */
+static int service_hook(void *ctx, const struct dect_contacts *c, const uint8_t *esc, size_t n,
+			struct dect_iwu_service *act)
+{
+	(void)c;
+	++*(unsigned *)ctx;
+	switch (n ? esc[n - 1] : 0) {
+	case 1:
+		return 1;
+	case 2:
+		act->connect = 1;
+		return 1;
+	case 3:
+		act->n_info = 1;
+		act->info_len[0] = 2;
+		act->info[0][0] = 0xAA;
+		act->info[0][1] = 0xBB;
+		strcpy(act->number, "0301234567");
+		return 1;
+	case 4:
+		act->release = 1;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static void service_says(struct dect_cc *cc, uint8_t type, uint8_t what)
+{
+	uint8_t buf[64];
+	size_t n = type == DECT_CC_SETUP ? pp_setup_svc(buf, sizeof(buf), 0, 0x80) :
+		   dect_nwk_build_hdr(buf, sizeof(buf), DECT_PD_CC, DECT_TI_ORIGINATOR, 0, type);
+
+	n = dect_nwk_put_ie(buf, sizeof(buf), n, DECT_IE_ESCAPE_TO_PROPRIETARY, &what, 1);
+	dect_cc_rx(cc, buf, n);
+}
+
+static void test_vendor_service_call(void)
+{
+	static const uint8_t connect[] = { 0x83, 0x07, 0x7c, 0x04, 0x90, 0x02, 0x00, 0x84 };
+	static const uint8_t info[] = { 0x83, 0x7b, 0x7b, 0x02, 0xaa, 0xbb };
+	static const uint8_t idle[] = { 0x83, 0x4d, 0xe2, 0x1f };
+	struct dect_cc cc;
+	uint8_t t[8], out[64];
+	unsigned asked = 0;
+	size_t n;
+
+	dect_cc_init(&cc);
+	dect_cc_set_overlap(&cc, 1);
+	cc.iwu.vendor_service = service_hook;
+	cc.iwu.vendor_ctx = &asked;
+	service_says(&cc, DECT_CC_SETUP, 1);
+	CHECK_EQ(asked, 0u);			/* the owner may not know whose it is yet */
+	CHECK_EQ(types_of(&cc, t, sizeof(t)), 1u);
+	CHECK_EQ(t[0], DECT_CC_SETUP_ACK);
+	dect_cc_tick(&cc, 1000);
+	CHECK_EQ(asked, 1u);
+	CHECK_EQ(cc.state, DECT_CC_ST_OVERLAP);
+	CHECK(dect_cc_is_service(&cc) && !dect_cc_peer_is_speech(&cc));
+	dect_cc_tick(&cc, 60000);
+	CHECK_EQ(cc.state, DECT_CC_ST_OVERLAP);	/* 60 s, not F<CC.01>'s 20 */
+
+	/* the handset starts it anew on the same transaction: answered again */
+	service_says(&cc, DECT_CC_SETUP, 1);
+	CHECK_EQ(types_of(&cc, t, sizeof(t)), 1u);
+	CHECK_EQ(t[0], DECT_CC_SETUP_ACK);
+	dect_cc_tick(&cc, 60001);
+	CHECK(dect_cc_is_service(&cc));
+	CHECK_EQ(cc.stats.collisions, 0u);
+
+	service_says(&cc, DECT_CC_INFO, 2);
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(connect) && memcmp(out, connect, n) == 0);
+	CHECK_EQ(cc.state, DECT_CC_ST_ACTIVE);
+	CHECK(!dect_cc_peer_is_speech(&cc));	/* no audio path */
+	service_says(&cc, DECT_CC_INFO, 2);	/* once is enough */
+	service_says(&cc, DECT_CC_INFO, 9);	/* not for us, still its call */
+	CHECK_EQ(dect_cc_poll(&cc, out, sizeof(out)), 0u);
+
+	service_says(&cc, DECT_CC_INFO, 3);
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(info) && memcmp(out, info, n) == 0);
+	CHECK_EQ(cc.state, DECT_CC_ST_PROCEEDING);
+	CHECK(dect_cc_peer_is_speech(&cc) && !dect_cc_is_service(&cc));
+	CHECK_EQ(cc.list_number, 1u);
+	CHECK(dect_cc_keypad(&cc, &n) && n == 10u);
+	CHECK_EQ(dect_cc_proceed(&cc), 0);
+	CHECK_EQ(dect_cc_poll(&cc, out, sizeof(out)), 0u);	/* connected already: no CALL-PROC */
+	CHECK_EQ(dect_cc_codec(&cc), DECT_CC_CODEC_G726);
+	n = asked;
+	service_says(&cc, DECT_CC_INFO, 4);	/* a normal call now: the module has no say */
+	CHECK_EQ(asked, n);
+	CHECK_EQ(cc.state, DECT_CC_ST_PROCEEDING);
+
+	/* nothing for 60 s; a message starts the time again */
+	dect_cc_init(&cc);
+	dect_cc_set_overlap(&cc, 1);
+	cc.iwu.vendor_service = service_hook;
+	cc.iwu.vendor_ctx = &asked;
+	service_says(&cc, DECT_CC_SETUP, 2);
+	dect_cc_tick(&cc, 1000);
+	CHECK_EQ(cc.state, DECT_CC_ST_ACTIVE);
+	service_says(&cc, DECT_CC_INFO, 9);
+	dect_cc_tick(&cc, 50000);
+	dect_cc_tick(&cc, 109999);
+	CHECK_EQ(cc.state, DECT_CC_ST_ACTIVE);
+	(void)types_of(&cc, t, sizeof(t));
+	dect_cc_tick(&cc, 110000);
+	CHECK_EQ(cc.state, DECT_CC_ST_RELEASED);
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(idle) && memcmp(out, idle, n) == 0);
+
+	/* a call that is dialling stays one, and without a module nothing changes */
+	dect_cc_init(&cc);
+	dect_cc_set_overlap(&cc, 1);
+	cc.iwu.vendor_service = service_hook;
+	cc.iwu.vendor_ctx = &asked;
+	n = pp_setup(out, sizeof(out), 0);
+	dect_cc_rx(&cc, out, n);
+	n = pp_info(out, sizeof(out), "12", 0);
+	dect_cc_rx(&cc, out, n);
+	service_says(&cc, DECT_CC_INFO, 2);
+	CHECK_EQ(cc.state, DECT_CC_ST_OVERLAP);
+	dect_cc_init(&cc);
+	dect_cc_set_overlap(&cc, 1);
+	service_says(&cc, DECT_CC_SETUP, 2);
+	dect_cc_tick(&cc, 1000);
+	dect_cc_tick(&cc, 21000);
+	CHECK_EQ(cc.stats.overlap_timeouts, 1u);
+}
+
 int main(void)
 {
+	test_vendor_service_call();
 	test_setup_collision_releases_the_handsets_call();
 	test_insufficient_resources_represents_the_setup();
 	test_other_release_reasons_are_not_represented();

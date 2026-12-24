@@ -7,6 +7,8 @@
  *   0x88  handset: its start screen; repeated every 3 s until acknowledged
  *   0x83  either side: acknowledgement, the sequence number
  *   0x82  base: sequence number, 03H, the handset's name
+ *   0x82  base: sequence number, 07H or 0BH: an answering machine, or none
+ *   0x81  base: sequence number, 0, pairs of counter and count
  *   0x84  base: sequence number, local time in seconds from 1970, LE32
  *   0x94  base: sequence number, a complete <<EVENTS-NOTIFICATION>>
  *   0x03  either side, in MM messages: hardware and firmware, LE16 each
@@ -20,17 +22,35 @@
 #include <string.h>
 
 #include "../dect_contacts.h"
+#include "../dect_iwu.h"
 #include "../dect_nwk.h"
 #include "../dect_time.h"
 
 #define AVM_TAG_VERSION		0x03u
 #define AVM_TAG_BOOK_SUM	0x0Au
+#define AVM_TAG_COUNTERS	0x81u
 #define AVM_TAG_TEXT		0x82u
 #define AVM_TAG_ACK		0x83u
 #define AVM_TAG_TIME		0x84u
 #define AVM_TAG_START_SCREEN	0x88u
 #define AVM_TAG_EVENT		0x94u
+/* in a service call, {CC-SETUP} and {CC-INFO} */
+#define AVM_TAG_KEYS		0x1Au	/* base: the keys it takes */
+#define AVM_TAG_SELECTED	0x3Fu	/* handset: entry, check value, key, number */
+#define AVM_TAG_SCREEN		0x80u
+#define AVM_SCREEN_BOOK_CALL	0x27u	/* the phonebook key */
+#define AVM_SCREEN_BOOK		0x45u	/* the handset shows its own copy */
+#define AVM_SCREEN_KEY		0x46u	/* a key in it */
+#define AVM_KEY_CALL		0x80u
+#define AVM_KEY_SPEAKER		0x8Bu
+#define AVM_KEY_HEADSET		0x8Cu
+#define AVM_DIGITS_MAX		22u
 #define AVM_TEXT_HS_NAME	0x03u
+#define AVM_TEXT_MAILBOX	0x07u	/* no text: an answering machine is on */
+#define AVM_TEXT_NO_MAILBOX	0x0Bu
+#define AVM_COUNT_MESSAGES	1u
+#define AVM_COUNT_MISSED	2u
+#define AVM_COUNTERS		9u
 #define AVM_NAME_MAX		19u
 #define AVM_FW_LIST_ACCESS	0x0432u	/* older ones have no list access */
 #define AVM_LIST_CONTACTS	5u
@@ -157,6 +177,31 @@ static size_t avm_time(const struct dect_vendor_hs *v, uint8_t *out, size_t cap)
 	return build(out, cap, AVM_TAG_TIME, v->seq, d, sizeof(d));
 }
 
+/* All nine counters, as after a location registration ([CR 7490/A-0026 §1]); we have two. */
+static size_t avm_counters(const struct dect_vendor_hs *v, uint8_t *out,
+			   size_t cap)
+{
+	uint8_t d[1u + 2u * AVM_COUNTERS] = { 0 };
+	unsigned k;
+
+	for (k = 1; k <= AVM_COUNTERS; k++) {
+		unsigned n = k == AVM_COUNT_MESSAGES ? v->messages :
+			     k == AVM_COUNT_MISSED ? v->missed : 0;
+
+		d[2u * k - 1u] = (uint8_t)k;
+		d[2u * k] = (uint8_t)(n > 255u ? 255u : n);
+	}
+	return build(out, cap, AVM_TAG_COUNTERS, v->seq, d, sizeof(d));
+}
+
+static size_t avm_mailbox(const struct dect_vendor_hs *v, uint8_t *out,
+			  size_t cap)
+{
+	uint8_t d = v->mailbox ? AVM_TEXT_MAILBOX : AVM_TEXT_NO_MAILBOX;
+
+	return build(out, cap, AVM_TAG_TEXT, v->seq, &d, 1);
+}
+
 /* The standard's list change notice, in the vendor's envelope. */
 static size_t avm_contacts(const struct dect_vendor_hs *v, uint8_t *out,
 			   size_t cap)
@@ -174,6 +219,14 @@ static size_t avm_contacts(const struct dect_vendor_hs *v, uint8_t *out,
 static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 		       uint8_t *out, size_t cap, const char **what)
 {
+	/* as after a location registration ([CR 7490/A-0024 §1.4]) */
+	static const uint8_t order[] = {
+		DECT_VENDOR_DUE_NAME, DECT_VENDOR_DUE_TIME,
+		DECT_VENDOR_DUE_COUNTERS, DECT_VENDOR_DUE_MAILBOX,
+		DECT_VENDOR_DUE_CONTACTS,
+	};
+	unsigned k;
+
 	if (v->n_ack) {
 		uint8_t seq = v->ack[0];
 
@@ -202,24 +255,34 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 	if (!v->current) {
 		if (!v->due)
 			return 0;
-		v->current = v->due & DECT_VENDOR_DUE_NAME ? DECT_VENDOR_DUE_NAME :
-			     v->due & DECT_VENDOR_DUE_TIME ? DECT_VENDOR_DUE_TIME :
-			     DECT_VENDOR_DUE_CONTACTS;
+		for (k = 0; k < sizeof(order) && !(v->due & order[k]); k++)
+			;
+		if (k == sizeof(order))
+			return 0;
+		v->current = order[k];
 		v->due &= (uint8_t)~v->current;
 		v->seq++;
 	}
 	v->tries++;
 	v->sent_ms = now;
-	if (v->current == DECT_VENDOR_DUE_NAME) {
+	switch (v->current) {
+	case DECT_VENDOR_DUE_NAME:
 		*what = "its name";
 		return avm_name(v, out, cap);
-	}
-	if (v->current == DECT_VENDOR_DUE_TIME) {
+	case DECT_VENDOR_DUE_TIME:
 		*what = "the date and time";
 		return avm_time(v, out, cap);
+	case DECT_VENDOR_DUE_COUNTERS:
+		*what = "the missed calls and messages";
+		return avm_counters(v, out, cap);
+	case DECT_VENDOR_DUE_MAILBOX:
+		*what = v->mailbox ? "an answering machine is there" :
+				     "no answering machine";
+		return avm_mailbox(v, out, cap);
+	default:
+		*what = "the contacts changed";
+		return avm_contacts(v, out, cap);
 	}
-	*what = "the contacts changed";
-	return avm_contacts(v, out, cap);
 }
 
 /*
@@ -260,33 +323,223 @@ static size_t avm_list_command(void *ctx, uint8_t cmd, const uint8_t *in,
 	return 2u + len;
 }
 
+/* The whole name as the handset shows it, UTF-8; its length. */
+#define AVM_FULL_NAME	(2u * DECT_CONTACT_NAME_MAX)
+static size_t full_name(const struct dect_contact *e, char out[AVM_FULL_NAME])
+{
+	size_t f = strlen(e->first), n = strlen(e->name);
+
+	memcpy(out, e->first, f);
+	if (f && n)
+		out[f++] = ' ';
+	memcpy(out + f, e->name, n + 1u);
+	return f + n;
+}
+
+/* Its number j as the handset counts them: not those that end in '*' ([CR 7490/A-0025 §3.3]). */
+static const char *number(const struct dect_contact *e, unsigned j)
+{
+	unsigned k;
+
+	for (k = 0; k < e->n_numbers; k++) {
+		const char *d = e->numbers[k].digits;
+
+		if (*d && d[strlen(d) - 1u] != '*' && !j--)
+			return d;
+	}
+	return NULL;
+}
+
+/* The digits of it in field 0x81: at most 22, no '#' at the end (§4.2). */
+static size_t shown_digits(const char *d)
+{
+	size_t n = strlen(d);
+
+	if (n && d[n - 1u] == '#')
+		n--;
+	return n > AVM_DIGITS_MAX ? AVM_DIGITS_MAX : n;
+}
+
 /*
- * The Contact List's fields an AVM handset gets ([CR 7490/A-0024 §3.4]): the
- * standard's name, first name, numbers and melody, and two of the vendor's.
- * A FRITZ!Fon C6 reads only those two. Observed: it shows the text of 0x80
- * from the second octet on; what the first one says is not known, we send 0.
- * 0x81 is not known either, we send it empty.
+ * The Contact List's fields an AVM handset gets ([CR 7490/A-0024 §3.4],
+ * [CR 7490/A-0025 §4]): the standard's name, first name, numbers and melody,
+ * and two of the vendor's, the only ones a FRITZ!Fon C6 reads: 0x80, a
+ * blank and the whole name, its properties say whether there is more than
+ * one number; 0x81, all numbers, each with a zero after it.
  */
 static const uint8_t avm_fields[] = { 0x01, 0x02, 0x03, 0x03, 0x03, 0x04,
 				      0x80, 0x81 };
 
 static size_t avm_field(const struct dect_contact *e, uint8_t field,
-			uint8_t *out, size_t cap)
+			uint8_t *props, uint8_t *out, size_t cap)
 {
-	size_t f = strlen(e->first), n = strlen(e->name);
+	char name[AVM_FULL_NAME];
+	const char *d;
+	size_t n = 0, k;
+	unsigned j;
 
-	if (field == 0x04u && e->melody && cap) {
+	switch (field) {
+	case 0x04u:
+		if (!e->melody || !cap)
+			return 0;
 		out[0] = e->melody;
 		return 1;
-	}
-	if (field != 0x80u || f + n + 2u > cap)
+	case 0x80u:
+		n = full_name(e, name);
+		if (n + 1u > cap)
+			return 0;
+		if (number(e, 1))
+			*props = 0x60u;
+		out[0] = ' ';
+		memcpy(out + 1, name, n);
+		return n + 1u;
+	case 0x81u:
+		for (j = 0; (d = number(e, j)); j++) {
+			k = shown_digits(d);
+			if (n + k + 1u > cap)
+				break;
+			memcpy(out + n, d, k);
+			out[n + k] = 0;
+			n += k + 1u;
+		}
+		return n;
+	default:
 		return 0;
-	*out++ = 0x00;
-	memcpy(out, e->first, f);
-	if (f && n)
-		out[f++] = ' ';
-	memcpy(out + f, e->name, n);
-	return 1u + f + n;
+	}
+}
+
+static uint32_t crc32_add(uint32_t crc, const void *p, size_t n)
+{
+	const uint8_t *s = p;
+	unsigned k;
+
+	while (n--) {
+		crc ^= *s++;
+		for (k = 0; k < 8u; k++)
+			crc = crc >> 1 ^ (crc & 1u ? 0xEDB88320u : 0u);
+	}
+	return crc;
+}
+
+/* CRC-32 over names and numbers, as tag 0x0A has it ([CR 7490/A-0025 §4.4]). */
+static void avm_book_sum(const struct dect_contacts *c, uint8_t sum[4])
+{
+	uint32_t crc = 0xFFFFFFFFu;
+	unsigned i, j;
+
+	for (i = 1; i <= c->n; i++) {
+		const struct dect_contact *e = dect_contacts_at(c, i);
+		char name[AVM_FULL_NAME];
+		uint8_t l1[AVM_FULL_NAME], more;
+		const char *d;
+
+		if (!e)
+			break;
+		(void)full_name(e, name);
+		crc = crc32_add(crc, l1, latin1(l1, sizeof(l1), name));
+		more = number(e, 1) != NULL;
+		crc = crc32_add(crc, &more, 1);
+		for (j = 0; (d = number(e, j)); j++)
+			crc = crc32_add(crc, d, shown_digits(d));
+	}
+	for (i = 0; i < 4u; i++)
+		sum[i] = (uint8_t)(~crc >> (8u * i));
+}
+
+/* The check value of a name in tag 0x3F ([CR 7490/A-0025 §3.2]). */
+static uint16_t name_sum(const struct dect_contact *e)
+{
+	char name[AVM_FULL_NAME];
+	uint8_t l1[AVM_FULL_NAME];
+	uint16_t crc = 0;
+	size_t n, i;
+	unsigned k;
+
+	(void)full_name(e, name);
+	n = latin1(l1, sizeof(l1), name);
+	for (i = 0; i < n; i++) {
+		crc ^= (uint16_t)(l1[i] << 8);
+		for (k = 0; k < 8u; k++)
+			crc = (uint16_t)(crc << 1 ^ (crc & 0x8000u ? 0x0589u : 0u));
+	}
+	return crc ^ 1u;
+}
+
+static void say(struct dect_iwu_service *act, uint8_t tag, const uint8_t *d,
+		uint8_t n)
+{
+	uint8_t *p = act->info[act->n_info];
+
+	memcpy(p, avm_head, sizeof(avm_head));
+	p[3] = tag;
+	p[4] = n;
+	memcpy(p + 5, d, n);
+	act->info_len[act->n_info++] = (uint8_t)(5u + n);
+}
+
+/*
+ * The phonebook's service call ([CR 7490/A-0025 §1-3]). The handset draws its
+ * own copy; it says so (0x45), is connected, and names the entry and the key
+ * (0x3F, 0x46). Served: dialling. Every other key leads back to its phonebook.
+ */
+static int avm_service(void *ctx, const struct dect_contacts *c,
+		       const uint8_t *esc, size_t n,
+		       struct dect_iwu_service *act)
+{
+	static const uint8_t keys[] = { 0x8A, 0xA1 }, own_book = AVM_SCREEN_BOOK;
+	struct dect_vendor_hs *v = ctx;
+	const uint8_t *p, *sel = NULL;
+	const struct dect_contact *e = NULL;
+	const char *d;
+	size_t sel_n = 0;
+	unsigned i;
+	int served = 0;
+
+	if (n < sizeof(avm_head) || memcmp(esc, avm_head, sizeof(avm_head)))
+		return 0;
+	for (p = esc + 3, n -= 3; n >= 2u && p[1] <= n - 2u;
+	     n -= 2u + p[1], p += 2u + p[1]) {
+		if (p[0] == AVM_TAG_SELECTED && p[1] >= 5u) {
+			sel = p + 2;
+			sel_n = p[1];
+		}
+		if (p[0] != AVM_TAG_SCREEN || p[1] != 1u)
+			continue;
+		if (p[2] == AVM_SCREEN_BOOK_CALL || p[2] == AVM_SCREEN_BOOK ||
+		    p[2] == AVM_SCREEN_KEY)
+			served = p[2];
+	}
+	if (served == AVM_SCREEN_BOOK)
+		act->connect = 1;
+	if (served != AVM_SCREEN_KEY)
+		return served != 0;
+
+	say(act, AVM_TAG_KEYS, keys, sizeof(keys));
+	if (sel && c) {
+		uint16_t sum = (uint16_t)(sel[2] | sel[3] << 8);
+
+		/* its place in the list, or wherever the name is now */
+		e = dect_contacts_at(c, (sel[0] | (unsigned)sel[1] << 8) + 1u);
+		if (e && name_sum(e) != sum)
+			e = NULL;
+		for (i = 1; !e && i <= c->n; i++) {
+			e = dect_contacts_at(c, i);
+			if (e && name_sum(e) != sum)
+				e = NULL;
+		}
+		if (!e)
+			v->due |= DECT_VENDOR_DUE_CONTACTS;	/* its copy is old */
+	}
+	if (e && (sel[4] == AVM_KEY_CALL || sel[4] == AVM_KEY_SPEAKER ||
+		  sel[4] == AVM_KEY_HEADSET)) {
+		d = number(e, sel_n >= 7u ? sel[5] | (unsigned)sel[6] << 8 : 0);
+		if (d && strlen(d) < sizeof(act->number)) {
+			strcpy(act->number, d);
+			return 1;
+		}
+	}
+	say(act, AVM_TAG_SCREEN, &own_book, 1);
+	return 1;
 }
 
 const struct dect_vendor_ops dect_vendor_avm = {
@@ -299,4 +552,6 @@ const struct dect_vendor_ops dect_vendor_avm = {
 	.fields = avm_fields,
 	.n_fields = sizeof(avm_fields),
 	.field = avm_field,
+	.book_sum = avm_book_sum,
+	.service = avm_service,
 };

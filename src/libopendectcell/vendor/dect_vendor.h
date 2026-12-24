@@ -23,6 +23,8 @@
 #define DECT_VENDOR_DUE_NAME		0x01u
 #define DECT_VENDOR_DUE_CONTACTS	0x02u
 #define DECT_VENDOR_DUE_TIME		0x04u
+#define DECT_VENDOR_DUE_COUNTERS	0x08u
+#define DECT_VENDOR_DUE_MAILBOX		0x10u
 
 #define DECT_VENDOR_ACKS	4u
 #define DECT_VENDOR_NAME_MAX	64u
@@ -33,6 +35,8 @@ struct dect_vendor_hs {
 	uint8_t  due;			/* DECT_VENDOR_DUE_* */
 	char     name[DECT_VENDOR_NAME_MAX];	/* UTF-8 */
 	unsigned contacts;		/* numbers in its Contact List */
+	unsigned missed, messages;	/* missed calls not seen yet, voice messages waiting */
+	uint8_t  mailbox;		/* an account says how many messages wait */
 	uint32_t clock;			/* the wall clock, local time, seconds from 1970; 0: not known */
 	/* the module's own */
 	uint8_t  seq;			/* of our last message */
@@ -48,6 +52,8 @@ struct dect_vendor_hs {
 };
 
 struct dect_contact;
+struct dect_contacts;
+struct dect_iwu_service;
 
 struct dect_vendor_ops {
 	const char *name;
@@ -74,7 +80,13 @@ struct dect_vendor_ops {
 	const uint8_t *fields;
 	size_t   n_fields;
 	size_t (*field)(const struct dect_contact *e, uint8_t field,
-			uint8_t *out, size_t cap);
+			uint8_t *props, uint8_t *out, size_t cap);
+	/* The checksum of these contacts as the handset reports its copy's (book_sum). */
+	void (*book_sum)(const struct dect_contacts *c, uint8_t sum[4]);
+	/* struct dect_iwu.vendor_service, ctx is the struct dect_vendor_hs, with vendor.announce */
+	int (*service)(void *ctx, const struct dect_contacts *c,
+		       const uint8_t *esc, size_t n,
+		       struct dect_iwu_service *act);
 	/* A proprietary list access command: struct dect_iwu.vendor_command, ctx is the struct dect_vendor_hs. */
 	size_t (*list_command)(void *ctx, uint8_t cmd, const uint8_t *in,
 			       size_t n, uint8_t *out, size_t cap);
