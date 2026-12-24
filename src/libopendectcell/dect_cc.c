@@ -1008,6 +1008,37 @@ static void proceed(struct dect_cc *cc)
 	cc->overlap_deadline_ms = 0;
 }
 
+/* The codec of a vendor's service call, G.726 ([CR 7490/A-0025 §1.1]). */
+static void service_codec(struct dect_cc *cc)
+{
+	static const uint8_t g726[3] = { CODEC_ID_G726, 0x00u, 0x04u };
+
+	memcpy(cc->peer_g726, g726, sizeof(g726));
+	cc->peer_has_g726 = 1;
+	cc->peer_negotiates = 1;
+	cc->chosen_codec = CODEC_ID_G726;
+}
+
+static void service_info(struct dect_cc *cc, const struct dect_iwu_service *act)
+{
+	unsigned i;
+
+	for (i = 0; i < act->n_info && i < sizeof(act->info_len); i++)
+		(void)dect_cc_info(cc, act->info[i], act->info_len[i]);
+}
+
+/* The far end answered a call dialled in a vendor's service call. */
+static void service_answered(struct dect_cc *cc)
+{
+	struct dect_iwu_service act;
+
+	memset(&act, 0, sizeof(act));
+	if (cc->iwu.vendor_service &&
+	    cc->iwu.vendor_service(cc->iwu.vendor_ctx, cc->iwu.contacts, NULL,
+				   0, &act))
+		service_info(cc, &act);
+}
+
 /*
  * {CC-CONNECT}, and with it ACTIVE: EN 300 175-5 §9.3.1.8 has the F-CC
  * "send a {CC-CONNECT} message to the P-CC. It shall then enter the
@@ -1017,7 +1048,10 @@ static void proceed(struct dect_cc *cc)
  */
 static void connect_now(struct dect_cc *cc)
 {
-	queue_connect(cc);
+	if (cc->service_dialled)
+		service_answered(cc);	/* connected since its phonebook */
+	else
+		queue_connect(cc);
 	cc->state = DECT_CC_ST_ACTIVE;
 	cc->stats.connected++;
 }
@@ -1054,7 +1088,8 @@ int dect_cc_alert(struct dect_cc *cc)
 	if (!connectable(cc) || cc->alerted)
 		return -1;
 	proceed(cc);
-	queue_with_status(cc, DECT_CC_ALERTING, DECT_CS_CALL_ALERTING);
+	if (!cc->service_dialled)
+		queue_with_status(cc, DECT_CC_ALERTING, DECT_CS_CALL_ALERTING);
 	cc->alerted = 1;
 	return 0;
 }
@@ -1097,7 +1132,7 @@ static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 	static const uint8_t g726[] = { CODEC_NEGOTIATION, CODEC_ID_G726, 0x00,
 					0x04u | CODEC_LAST };
 	struct dect_iwu_service act;
-	unsigned i, idx;
+	unsigned idx;
 	uint8_t *b;
 	size_t off;
 
@@ -1120,19 +1155,12 @@ static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 					      sizeof(g726));
 		if (off) {
 			txq_commit(cc, idx, off);
-			cc->chosen_codec = CODEC_ID_G726;
+			service_codec(cc);
 			cc->service = 2;
 			cc->state = DECT_CC_ST_ACTIVE;
 		}
 	}
-	for (i = 0; i < act.n_info && i < 2u; i++) {
-		uint8_t ie[2 + sizeof(act.info[0])];
-
-		ie[0] = DECT_IE_ESCAPE_TO_PROPRIETARY;
-		ie[1] = act.info_len[i];
-		memcpy(ie + 2, act.info[i], act.info_len[i]);
-		(void)dect_cc_info(cc, ie, 2u + act.info_len[i]);
-	}
+	service_info(cc, &act);
 	if (act.number[0]) {
 		cc->keypad_len = strlen(act.number);
 		if (cc->keypad_len > sizeof(cc->keypad))
@@ -1142,6 +1170,7 @@ static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 		cc->proceeded = 1;
 		cc->answered = 0;
 		cc->service = 0;
+		cc->service_dialled = 1;
 		cc->state = DECT_CC_ST_PROCEEDING;
 	} else if (act.release) {
 		(void)dect_cc_release_reason(cc, 0x00u);
@@ -1495,6 +1524,7 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			dect_cc_clear_keypad(cc);	/* digits are per call */
 			cc->list_number = 0;
 			cc->service = 0;
+			cc->service_dialled = 0;
 			cc->service_esc_len = 0;
 			esc = dect_nwk_find_ie(ies, ies_len,
 					       DECT_IE_ESCAPE_TO_PROPRIETARY, &esc_n);
@@ -1677,6 +1707,17 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			}
 			if (cc->keypad_len != before)
 				cc->stats.keypad++;
+			/*
+			 * Observed on a FRITZ!Fon C6: it opens its service call
+			 * ahead of need, and a number typed by hand arrives in
+			 * it. A normal call then; the {CC-SETUP} offered no
+			 * codec, so ours is the one of the service call.
+			 */
+			if (cc->service && cc->state == DECT_CC_ST_OVERLAP &&
+			    cc->keypad_len > before) {
+				cc->service = 0;
+				service_codec(cc);
+			}
 			if (cc->state == DECT_CC_ST_OVERLAP &&
 			    dect_nwk_find_fixed_ie(ies, ies_len,
 						   DECT_IE_SENDING_COMPLETE) >= 0) {

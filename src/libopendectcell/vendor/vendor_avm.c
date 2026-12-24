@@ -35,7 +35,9 @@
 #define AVM_TAG_START_SCREEN	0x88u
 #define AVM_TAG_EVENT		0x94u
 /* in a service call, {CC-SETUP} and {CC-INFO} */
-#define AVM_TAG_KEYS		0x1Au	/* base: the keys it takes */
+#define AVM_TAG_KEYS		0x1Au	/* base: keys the handset handles itself */
+#define AVM_TAG_KEYS_WANTED	0x1Bu	/* base: keys it wants to hear of */
+#define AVM_TAG_MODE		0x1Eu	/* base: 2 leaves the menu, 6 a call */
 #define AVM_TAG_SELECTED	0x3Fu	/* handset: entry, check value, key, number */
 #define AVM_TAG_SCREEN		0x80u
 #define AVM_SCREEN_BOOK_CALL	0x27u	/* the phonebook key */
@@ -465,16 +467,90 @@ static uint16_t name_sum(const struct dect_contact *e)
 	return crc ^ 1u;
 }
 
+/* A tag of our own in the escape: a new {CC-INFO}, or one more tag in the last. */
+static void say_more(struct dect_iwu_service *act, uint8_t tag,
+		     const uint8_t *d, uint8_t n)
+{
+	uint8_t *p = act->info[act->n_info - 1u];
+	uint8_t *len = &act->info_len[act->n_info - 1u];
+
+	p[*len] = tag;
+	p[*len + 1u] = n;
+	memcpy(p + *len + 2u, d, n);
+	*len = (uint8_t)(*len + 2u + n);
+	p[1] = (uint8_t)(*len - 2u);
+}
+
 static void say(struct dect_iwu_service *act, uint8_t tag, const uint8_t *d,
 		uint8_t n)
 {
 	uint8_t *p = act->info[act->n_info];
 
-	memcpy(p, avm_head, sizeof(avm_head));
-	p[3] = tag;
-	p[4] = n;
-	memcpy(p + 5, d, n);
-	act->info_len[act->n_info++] = (uint8_t)(5u + n);
+	p[0] = DECT_IE_ESCAPE_TO_PROPRIETARY;
+	memcpy(p + 2, avm_head, sizeof(avm_head));
+	act->info_len[act->n_info++] = 2u + sizeof(avm_head);
+	say_more(act, tag, d, n);
+}
+
+static void show(struct dect_iwu_service *act, const uint8_t *d, uint8_t n)
+{
+	uint8_t *p = act->info[act->n_info];
+
+	p[0] = DECT_IE_MULTI_DISPLAY;
+	p[1] = n;
+	memcpy(p + 2, d, n);
+	act->info_len[act->n_info++] = (uint8_t)(2u + n);
+}
+
+/* A picture the handset has itself, behind the text ([CR 7490/A-0027 §1]). */
+static void show_picture(struct dect_iwu_service *act, uint8_t id)
+{
+	const uint8_t d[] = { 0x94, 0x07, id, 0xFF, 0, 0, 0, 0, 0 };
+
+	show(act, d, sizeof(d));
+}
+
+/*
+ * From the phonebook to the call ([CR 7490/A-0027 §1.1]): clear the display,
+ * leave the menu, give the handset all its keys back, then whom we call.
+ */
+static void show_dialling(struct dect_iwu_service *act,
+			  const struct dect_contact *e, const char *number)
+{
+	static const uint8_t clear = 0x0C, menu_left = 2u;
+	static const uint8_t keys[] = {
+		0x82, 0x83, 0x84, 0x85, 0x86, 0x8B, 0x88, 0x89, 0x87, 0x80,
+		0x81, 0x9A, '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+		'*', '#'
+	};
+	uint8_t text[62] = { 0x0C, 0x0A, 0x0A, 0x0A };
+	char name[AVM_FULL_NAME];
+	size_t n = 4, k = strlen(number);
+
+	show(act, &clear, 1);
+	say(act, AVM_TAG_MODE, &menu_left, 1);
+	say_more(act, AVM_TAG_KEYS, keys, sizeof(keys));
+	show_picture(act, 0xFB);
+	(void)full_name(e, name);
+	n += latin1(text + n, 24, name);
+	text[n++] = 0x0A;
+	if (k > sizeof(text) - n)
+		k = sizeof(text) - n;
+	memcpy(text + n, number, k);
+	show(act, text, (uint8_t)(n + k));
+}
+
+/* The far end answered ([CR 7490/A-0027 §1.2]). */
+static void show_answered(struct dect_iwu_service *act)
+{
+	static const uint8_t in_call = 6u;
+	static const uint8_t wanted[] = { 0x87, 0x89, 0x82, 0x8C, 0xA2 };
+	static const uint8_t more[] = { 0x89, 0x8C };
+
+	say(act, AVM_TAG_MODE, &in_call, 1);
+	say(act, AVM_TAG_KEYS_WANTED, wanted, sizeof(wanted));
+	say(act, AVM_TAG_KEYS_WANTED, more, sizeof(more));
+	show_picture(act, 0xFC);
 }
 
 /*
@@ -495,6 +571,10 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 	unsigned i;
 	int served = 0;
 
+	if (!esc) {
+		show_answered(act);
+		return 1;
+	}
 	if (n < sizeof(avm_head) || memcmp(esc, avm_head, sizeof(avm_head)))
 		return 0;
 	for (p = esc + 3, n -= 3; n >= 2u && p[1] <= n - 2u;
@@ -535,6 +615,7 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 		d = number(e, sel_n >= 7u ? sel[5] | (unsigned)sel[6] << 8 : 0);
 		if (d && strlen(d) < sizeof(act->number)) {
 			strcpy(act->number, d);
+			show_dialling(act, e, d);
 			return 1;
 		}
 	}

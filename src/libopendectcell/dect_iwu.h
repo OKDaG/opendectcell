@@ -163,9 +163,9 @@ struct dect_iwu_line {
 /* What a service call wants done, in this order. */
 struct dect_iwu_service {
 	uint8_t connect;		/* {CC-CONNECT}, once */
-	uint8_t n_info;			/* {CC-INFO}s with an escape's contents */
-	uint8_t info_len[2];
-	uint8_t info[2][16];
+	uint8_t n_info;			/* {CC-INFO}s, each with one whole element */
+	uint8_t info_len[5];
+	uint8_t info[5][64];
 	char    number[33];		/* the call becomes a normal one to this number */
 	uint8_t release;		/* {CC-RELEASE}, reason "normal" */
 };
@@ -203,7 +203,9 @@ struct dect_iwu {
 	 * handset works on these contacts. Gets the contents of an
 	 * <<ESCAPE-TO-PROPRIETARY>> in the handset's {CC-SETUP} or {CC-INFO}
 	 * before there is a speech call; 1: it is such a call, do as *act
-	 * says, 0: not the vendor's.
+	 * says, 0: not the vendor's. A call it named the number for gets no
+	 * {CC-ALERTING} and no second {CC-CONNECT}: when the far end answers,
+	 * the hook is asked once more, esc NULL, for what to send instead.
 	 */
 	int (*vendor_service)(void *ctx, const struct dect_contacts *c,
 			      const uint8_t *esc, size_t n,

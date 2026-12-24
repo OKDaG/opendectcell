@@ -108,12 +108,14 @@ on one of the two (hardware 0x0803, firmware word 0x045E):
 | Name | works: the home screen shows the name given on the base (tag 0x82) |
 | Clock | works: home screen with time and date after the vendor's message (tag 0x84, local time). The user reported no time while it got only the standard's {FACILITY} |
 | Phonebook, names | works: after a list change notice (tag 0x94) it reads the Contact List, two proprietary fields and a title, and shows the names, umlauts too. A change in the list reaches it without a restart. The checksum it reports of its copy (tag 0x0A) is the one of [CR 7490/A-0025 §4.4]; when it matches we send no notice |
-| Phonebook, dialling | **does not work yet**: the phonebook key starts a service call (0x27), the green key names the entry (tag 0x3F, key 0x80), and we place the call: the far end answered and its audio was connected. But the C6 stays in its phonebook, shows "Option wird von FRITZ!Box nicht unterstützt" after 3 s and hangs up. What the base has to send there is not known |
+| Phonebook, dialling | **no speech**: the phonebook key starts a service call (0x27), the green key names the entry (tag 0x3F, key 0x80) and we place the call. With the messages of [CR 7490/A-0027 §1] the C6 leaves its phonebook and shows the name and number we send, after a short "Funktion benötigt aktuelle FRITZ!Box". The far end answers, but the user heard nothing. A second {CC-CONNECT}, a <<PROGRESS-INDICATOR>> "in-band" or <<SIGNAL>> "tones off" after the answer changed nothing |
+| Normal calls | **broken while the base introduces itself** (`vendor.announce = yes`): the C6 opens the service call ahead of need and sends a number dialled by hand inside it. We answer with {CC-CONNECT}, with and without a <<CODEC-LIST>>; it goes on playing its ringing tone. An incoming call did not ring it while that service call was open. With `no`, the next call by hand to the same phone had speech both ways |
 | Phonebook, OK and "Optionen" | not served (keys 0x9A and 0x89): the vendor's host draws those screens. The C6 shows "Option benötigt aktuelle FRITZ!Box" |
 | Counters "Anrufe" and "Nachrichten" | sent (tag 0x81, [CR 7490/A-0026]). Without an answering machine "Nachrichten" shows a dash, as on the vendor's host. A count other than 0 has not been seen yet |
 | Door camera picture | not built. The vendor's host sends a JPEG of 240 x 253 pixels over a data channel with a protocol of its own (*analysed*) |
 
-Without `vendor.announce` it refuses the phonebook: "Funktion benötigt aktuelle FRITZ!Box".
+So the profile leaves `vendor.announce` at `no`. Name, clock and counters work without it; the phonebook does not, the C6
+says "Funktion benötigt aktuelle FRITZ!Box".
 
 Not checked yet: whether the caller's name shows on an internal call between two C6.
 

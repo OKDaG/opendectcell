@@ -3130,7 +3130,12 @@ static int service_hook(void *ctx, const struct dect_contacts *c, const uint8_t 
 {
 	(void)c;
 	++*(unsigned *)ctx;
-	switch (n ? esc[n - 1] : 0) {
+	switch (esc ? esc[n - 1] : 0) {
+	case 0:					/* the far end answered */
+		act->n_info = 1;
+		act->info_len[0] = 3;
+		memcpy(act->info[0], "\x28\x01\x0c", 3);
+		return 1;
 	case 1:
 		return 1;
 	case 2:
@@ -3138,9 +3143,8 @@ static int service_hook(void *ctx, const struct dect_contacts *c, const uint8_t 
 		return 1;
 	case 3:
 		act->n_info = 1;
-		act->info_len[0] = 2;
-		act->info[0][0] = 0xAA;
-		act->info[0][1] = 0xBB;
+		act->info_len[0] = 3;
+		memcpy(act->info[0], "\x7b\x01\xaa", 3);
 		strcpy(act->number, "0301234567");
 		return 1;
 	case 4:
@@ -3164,7 +3168,8 @@ static void service_says(struct dect_cc *cc, uint8_t type, uint8_t what)
 static void test_vendor_service_call(void)
 {
 	static const uint8_t connect[] = { 0x83, 0x07, 0x7c, 0x04, 0x90, 0x02, 0x00, 0x84 };
-	static const uint8_t info[] = { 0x83, 0x7b, 0x7b, 0x02, 0xaa, 0xbb };
+	static const uint8_t info[] = { 0x83, 0x7b, 0x7b, 0x01, 0xaa };
+	static const uint8_t answered[] = { 0x83, 0x7b, 0x28, 0x01, 0x0c };
 	static const uint8_t idle[] = { 0x83, 0x4d, 0xe2, 0x1f };
 	struct dect_cc cc;
 	uint8_t t[8], out[64];
@@ -3217,6 +3222,22 @@ static void test_vendor_service_call(void)
 	service_says(&cc, DECT_CC_INFO, 4);	/* a normal call now: the module has no say */
 	CHECK_EQ(asked, n);
 	CHECK_EQ(cc.state, DECT_CC_ST_PROCEEDING);
+	/* connected already: no {CC-ALERTING}, no second {CC-CONNECT} */
+	CHECK_EQ(dect_cc_alert(&cc), 0);
+	CHECK_EQ(dect_cc_poll(&cc, out, sizeof(out)), 0u);
+	CHECK_EQ(dect_cc_connect(&cc), 0);
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(answered) && memcmp(out, answered, n) == 0);
+	CHECK_EQ(dect_cc_poll(&cc, out, sizeof(out)), 0u);
+	CHECK_EQ(cc.state, DECT_CC_ST_ACTIVE);
+	/* the next call on this link is an ordinary one again */
+	(void)dect_cc_release(&cc);
+	n = pp_setup(out, sizeof(out), 0);
+	dect_cc_rx(&cc, out, n);
+	(void)types_of(&cc, t, sizeof(t));
+	CHECK_EQ(dect_cc_connect(&cc), 0);
+	n = types_of(&cc, t, sizeof(t));
+	CHECK(n && t[n - 1u] == DECT_CC_CONNECT);
 
 	/* nothing for 60 s; a message starts the time again */
 	dect_cc_init(&cc);
@@ -3235,6 +3256,25 @@ static void test_vendor_service_call(void)
 	CHECK_EQ(cc.state, DECT_CC_ST_RELEASED);
 	n = dect_cc_poll(&cc, out, sizeof(out));
 	CHECK(n == sizeof(idle) && memcmp(out, idle, n) == 0);
+
+	/* digits by hand, before the phonebook: a normal call, with speech */
+	dect_cc_init(&cc);
+	dect_cc_set_overlap(&cc, 1);
+	cc.iwu.vendor_service = service_hook;
+	cc.iwu.vendor_ctx = &asked;
+	service_says(&cc, DECT_CC_SETUP, 1);
+	dect_cc_tick(&cc, 1000);
+	CHECK(dect_cc_is_service(&cc));
+	n = pp_info(out, sizeof(out), "12", 0);
+	dect_cc_rx(&cc, out, n);
+	CHECK(!dect_cc_is_service(&cc) && dect_cc_peer_is_speech(&cc));
+	CHECK_EQ(cc.state, DECT_CC_ST_OVERLAP);
+	(void)types_of(&cc, t, sizeof(t));
+	CHECK_EQ(dect_cc_alert(&cc), 0);
+	(void)types_of(&cc, t, sizeof(t));
+	CHECK_EQ(dect_cc_connect(&cc), 0);
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(connect) && memcmp(out, connect, n) == 0);	/* names the codec */
 
 	/* a call that is dialling stays one, and without a module nothing changes */
 	dect_cc_init(&cc);

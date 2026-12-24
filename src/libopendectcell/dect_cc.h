@@ -208,6 +208,7 @@ struct dect_cc {
 	 * for the next tick, when the owner knows whose call it is.
 	 */
 	uint8_t  service;
+	uint8_t  service_dialled;	/* it became one: its progress is the module's to show */
 	uint8_t  service_esc[24];
 	uint8_t  service_esc_len;
 	/*
