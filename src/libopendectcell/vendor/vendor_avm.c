@@ -540,7 +540,11 @@ static void show_dialling(struct dect_iwu_service *act,
 	show(act, text, (uint8_t)(n + k));
 }
 
-/* The far end answered ([CR 7490/A-0027 §1.2]). */
+/*
+ * The far end answered ([CR 7490/A-0027 §1.2]). A call dialled by hand has
+ * speech then; one from its phonebook stays silent on the C6 (observed
+ * 2026-12-24), also with tag 0x22 of [CR 7490/A-0028 §1.2] after this.
+ */
 static void show_answered(struct dect_iwu_service *act)
 {
 	static const uint8_t in_call = 6u;

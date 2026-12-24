@@ -713,6 +713,17 @@ static void test_vendor_module_follows_the_profile(void)
 		b.page_want = 0;
 		dect_base_vendor_tick(&b, 1300);
 		CHECK_EQ(b.page_want, 0u);
+
+		/* the main link's handset is gone and the chip said nothing: released, for a module's handset only */
+		dect_base_conn_up(&b, 1, 0);
+		b.main_link.link.mm.adopted = 0;
+		b.main_link.link.lapc.failed = 2;
+		n_sent = 0;
+		dect_base_vendor_tick(&b, 1400);
+		CHECK_EQ(b.main_link.active, !module);
+		CHECK_EQ(n_sent, module ? 1u : 0u);
+		if (module)
+			CHECK_EQ(sent[0].prim, 0x0202);
 	}
 	log_all[0] = logged[0] = '\0';
 	n_sent = 0;
@@ -2050,6 +2061,79 @@ int main(void)
 		CHECK_EQ(r.sent, 1);
 		CHECK_EQ(strcmp(event_line, "call-in-ok call=1 sip=x\n"), 0);
 		CHECK_EQ(b.ring.now, 1);		/* the main link rings */
+	}
+
+	/* a call-in while the handset has a vendor's service call open: that ends, then the SETUP */
+	{
+		static const uint8_t com[] = { 0x03, 0x5a };
+		struct dect_ctl_msg m;
+		struct dect_base_reply r;
+		struct dect_cc *cc = &b.main_link.link.cc;
+		const char *line = "call-in hs=1 number=0301234 sip=x";
+		unsigned two;
+		uint64_t t;
+
+		for (two = 0; two < 2u; two++) {
+			dect_base_init(&b);
+			b.ops = &ops;
+			b.n_hs = 1;
+			b.hs[0].slot = 1;
+			b.hs[0].cc_fixed_id_len = 5;
+			b.hs[0].cc_port_id_len = 7;
+			b.loaded[0] = 1;
+			b.cfg.two_calls = (int)two;
+			b.cfg.nlr = 1;
+			dect_base_load(&b, 0);
+			b.prof[0].lce_ring_on_link = 1;
+			b.prof[0].lce_release_after_call = 1;
+			dect_base_conn_up(&b, 1, 0);
+			cc->state = DECT_CC_ST_OVERLAP;
+			cc->ti_flag = DECT_TI_RESPONDER;
+			cc->service = 1;
+			dect_base_nlr_tick(&b, 1000);
+			CHECK_EQ(dect_ctl_parse(line, strlen(line), &m), 0);
+			event_line[0] = '\0';
+			n_sent = 0;
+			CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
+			CHECK_EQ(strcmp(event_line, "call-in-ok call=1 sip=x\n"), 0);	/* not busy */
+			CHECK_EQ(cc->state, DECT_CC_ST_RELEASED);
+			CHECK_EQ(b.ring.now, 1);
+			dect_base_nlr_tick(&b, 2001);
+			dect_base_ring_tick(&b, 2001);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_IDLE);	/* its answer first */
+			CHECK(!dect_cc_busy(cc));
+			CHECK_EQ(n_sent, 0u);
+			b.main_link.link.lapc.outstanding = 0;
+			b.main_link.link.lapc.txq_count = 0;
+			t = 2100;
+			if (two)
+				dect_cc_rx(cc, com, sizeof(com));
+			else				/* it never answers */
+				t = 2001 + DECT_BASE_SERVICE_END_MS + DECT_BASE_NLR_COM_MS;
+			dect_base_nlr_tick(&b, t);
+			CHECK_EQ(n_sent, 1u);		/* the link goes, as after any call */
+			CHECK_EQ(sent[0].prim, 0x0202);
+			dect_base_ring_tick(&b, t);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_RELEASING);
+			CHECK(!dect_cc_busy(cc));
+			dect_base_conn_down(&b, 1, 1);
+			n_sent = 0;
+			dect_base_ring_tick(&b, t + 50);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_PAGING);
+			CHECK_EQ(sent[0].prim, 0x0300);
+
+			/* it comes by itself, with the service call again */
+			dect_base_conn_up(&b, 1, t + 60);
+			cc->state = DECT_CC_ST_OVERLAP;
+			cc->ti_flag = DECT_TI_RESPONDER;
+			cc->service = 1;
+			b.ring.state = DECT_BASE_RING_WAIT_PAGE_RESP;
+			b.ring.resp_deadline = t + 5000;
+			dect_base_ring_tick(&b, t + 70);
+			CHECK_EQ(cc->state, DECT_CC_ST_RELEASED);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_IDLE);
+		}
+		n_sent = 0;
 	}
 
 	/* an internal call-in (API 153): its number is the caller's internal one, vouched for */

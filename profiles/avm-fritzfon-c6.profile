@@ -19,7 +19,6 @@ lce.ring_on_link = setup
 vendor.module = avm
 # source: Without the introduction the C6 answers its phonebook key with "Funktion benoetigt aktuelle FRITZ!Box"; with it,
 # source: it reads the Contact List and shows it (observed 2026-12-24, 7490, one C6, firmware word 0x045E).
-# source: Off all the same: introduced, the C6 opens a service call (0x27) ahead of need and dials inside it. Observed
-# source: 2026-12-24: it went on playing its ringing tone after our {CC-CONNECT}, and with that call open an incoming call
-# source: did not ring it. Without the introduction the same call to the same phone had speech both ways.
+# source: Off all the same: a call placed from that phonebook has no speech in either direction (observed 2026-12-24).
+# source: Calls dialled by hand and incoming calls have speech both ways with the introduction, too.
 vendor.announce = no

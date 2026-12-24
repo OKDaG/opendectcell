@@ -994,6 +994,7 @@ void dect_base_ring_setup(struct dect_base *b, uint64_t now, const char *why);
 #define DECT_BASE_PAGE_RESP_MS		1500u	/* wait this long for the page response */
 #define DECT_BASE_REQUEUE_MAX		2u	/* rings again after a lost collision */
 #define DECT_BASE_RELEASE_WAIT_MS	3000u	/* [CR A-0053] DLC arms a ~5 s guard */
+#define DECT_BASE_SERVICE_END_MS	2000u	/* the handset's answer when a service call gives way to a ring */
 #define DECT_BASE_IN_USE_WAIT_MS	30000u	/* a list session or MM, at most */
 /*
  * What a link is doing, for the ring: 0 nothing the NWK layer holds, 1 a

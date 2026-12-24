@@ -286,6 +286,8 @@ int dect_cc_setup_id(struct dect_cc *cc, const uint8_t *port_id,
 	 * the two are told apart by the flag.
 	 */
 	cc->incoming = 1;
+	cc->service = 0;
+	cc->service_dialled = 0;
 	cc->ti_flag = DECT_TI_ORIGINATOR;
 	cc->ti_value = cc->next_ti;
 	cc->chosen_codec = 0;		/* the handset names it, see rx */
@@ -506,6 +508,12 @@ int dect_cc_is_service(const struct dect_cc *cc)
 	return !cc->incoming &&
 	       (cc->service || dect_call_class(cc->peer_basic_service) ==
 			       DECT_CALL_CLASS_LIA);
+}
+
+int dect_cc_service_ending(const struct dect_cc *cc)
+{
+	return cc->service && cc->state == DECT_CC_ST_RELEASED &&
+	       cc->release_armed;
 }
 
 int dect_cc_peer_is_speech(const struct dect_cc *cc)
@@ -995,28 +1003,47 @@ static void on_setup(struct dect_cc *cc, int sending_complete)
 }
 
 /*
+ * A number dialled by hand in a vendor's service call ([CR 7490/A-0028 §2]):
+ * {CC-CALL-PROC} and {CC-ALERTING} with <<PROGRESS-INDICATOR>> "in-band
+ * information now available", the first with our codec; {CC-CONNECT} bare.
+ */
+static void service_progress(struct dect_cc *cc, uint8_t type)
+{
+	static const uint8_t ies[] = {
+		DECT_IE_PROGRESS_INDICATOR, 2, 0x80, 0x88,
+		DECT_IE_CODEC_LIST, 4, CODEC_NEGOTIATION, CODEC_ID_G726, 0x00,
+		0x04u | CODEC_LAST
+	};
+	size_t off, n = type == DECT_CC_CALL_PROC ? sizeof(ies) : 4u;
+	unsigned idx;
+	uint8_t *b = txq_slot(cc, &idx);
+
+	if (!b)
+		return;
+	off = dect_nwk_build_hdr(b, DECT_LAPC_MSG_MAX, DECT_PD_CC,
+				 DECT_TI_RESPONDER, cc->ti_value, type);
+	if (!off)
+		return;
+	memcpy(b + off, ies, n);
+	txq_commit(cc, idx, off + n);
+}
+
+/*
  * {CC-CALL-PROC}: "I am handling it" (EN 300 175-5 §9.3.1.6). Stops
  * F<CC.01>; once only, and not when whoever held the SETUP already sent it.
  */
 static void proceed(struct dect_cc *cc)
 {
-	if (!cc->proceeded && cc->answered != DECT_CC_CALL_PROC)
+	if (cc->proceeded)
+		;
+	else if (cc->service_dialled == 2u)
+		service_progress(cc, DECT_CC_CALL_PROC);
+	else if (cc->answered != DECT_CC_CALL_PROC)
 		queue_with_status(cc, DECT_CC_CALL_PROC, DECT_CS_CALL_PROC);
 	cc->proceeded = 1;
 	cc->answered = 0;
 	cc->state = DECT_CC_ST_PROCEEDING;
 	cc->overlap_deadline_ms = 0;
-}
-
-/* The codec of a vendor's service call, G.726 ([CR 7490/A-0025 §1.1]). */
-static void service_codec(struct dect_cc *cc)
-{
-	static const uint8_t g726[3] = { CODEC_ID_G726, 0x00u, 0x04u };
-
-	memcpy(cc->peer_g726, g726, sizeof(g726));
-	cc->peer_has_g726 = 1;
-	cc->peer_negotiates = 1;
-	cc->chosen_codec = CODEC_ID_G726;
 }
 
 static void service_info(struct dect_cc *cc, const struct dect_iwu_service *act)
@@ -1048,10 +1075,10 @@ static void service_answered(struct dect_cc *cc)
  */
 static void connect_now(struct dect_cc *cc)
 {
-	if (cc->service_dialled)
-		service_answered(cc);	/* connected since its phonebook */
-	else
+	if (cc->service_dialled != 1u)	/* 1: connected since its phonebook */
 		queue_connect(cc);
+	if (cc->service_dialled)
+		service_answered(cc);
 	cc->state = DECT_CC_ST_ACTIVE;
 	cc->stats.connected++;
 }
@@ -1088,7 +1115,9 @@ int dect_cc_alert(struct dect_cc *cc)
 	if (!connectable(cc) || cc->alerted)
 		return -1;
 	proceed(cc);
-	if (!cc->service_dialled)
+	if (cc->service_dialled == 2u)
+		service_progress(cc, DECT_CC_ALERTING);
+	else if (!cc->service_dialled)
 		queue_with_status(cc, DECT_CC_ALERTING, DECT_CS_CALL_ALERTING);
 	cc->alerted = 1;
 	return 0;
@@ -1155,7 +1184,7 @@ static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 					      sizeof(g726));
 		if (off) {
 			txq_commit(cc, idx, off);
-			service_codec(cc);
+			cc->chosen_codec = CODEC_ID_G726;
 			cc->service = 2;
 			cc->state = DECT_CC_ST_ACTIVE;
 		}
@@ -1197,7 +1226,7 @@ static void on_release(struct dect_cc *cc)
 
 /* a vendor's service call without a message ([CR 7490/A-0025 §1.3]) */
 #define CC_SERVICE_TIMER_MS	60000u
-#define RELEASE_REASON_SERVICE_IDLE	0x1Fu
+#define RELEASE_REASON_SERVICE_IDLE	0x00u	/* [CR 7490/A-0028 §3.3] */
 
 #define CC_RELEASE_TIMER_MS	36000u	/* <CC.02>, EN 300 175-5 A.1 */
 
@@ -1710,13 +1739,13 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			/*
 			 * Observed on a FRITZ!Fon C6: it opens its service call
 			 * ahead of need, and a number typed by hand arrives in
-			 * it. A normal call then; the {CC-SETUP} offered no
-			 * codec, so ours is the one of the service call.
+			 * it. A normal call then, see service_progress().
 			 */
 			if (cc->service && cc->state == DECT_CC_ST_OVERLAP &&
 			    cc->keypad_len > before) {
 				cc->service = 0;
-				service_codec(cc);
+				cc->service_dialled = 2;
+				cc->chosen_codec = CODEC_ID_G726;
 			}
 			if (cc->state == DECT_CC_ST_OVERLAP &&
 			    dect_nwk_find_fixed_ie(ies, ies_len,

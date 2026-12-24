@@ -3170,7 +3170,10 @@ static void test_vendor_service_call(void)
 	static const uint8_t connect[] = { 0x83, 0x07, 0x7c, 0x04, 0x90, 0x02, 0x00, 0x84 };
 	static const uint8_t info[] = { 0x83, 0x7b, 0x7b, 0x01, 0xaa };
 	static const uint8_t answered[] = { 0x83, 0x7b, 0x28, 0x01, 0x0c };
-	static const uint8_t idle[] = { 0x83, 0x4d, 0xe2, 0x1f };
+	static const uint8_t idle[] = { 0x83, 0x4d, 0xe2, 0x00 };
+	static const uint8_t proc[] = { 0x83, 0x02, 0x1e, 0x02, 0x80, 0x88, 0x7c, 0x04, 0x90, 0x02, 0x00, 0x84 };
+	static const uint8_t alerting[] = { 0x83, 0x01, 0x1e, 0x02, 0x80, 0x88 };
+	static const uint8_t bare[] = { 0x83, 0x07 };
 	struct dect_cc cc;
 	uint8_t t[8], out[64];
 	unsigned asked = 0;
@@ -3270,11 +3273,34 @@ static void test_vendor_service_call(void)
 	CHECK(!dect_cc_is_service(&cc) && dect_cc_peer_is_speech(&cc));
 	CHECK_EQ(cc.state, DECT_CC_ST_OVERLAP);
 	(void)types_of(&cc, t, sizeof(t));
+	CHECK_EQ(dect_cc_proceed(&cc), 0);
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(proc) && memcmp(out, proc, n) == 0);
 	CHECK_EQ(dect_cc_alert(&cc), 0);
-	(void)types_of(&cc, t, sizeof(t));
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(alerting) && memcmp(out, alerting, n) == 0);
 	CHECK_EQ(dect_cc_connect(&cc), 0);
 	n = dect_cc_poll(&cc, out, sizeof(out));
-	CHECK(n == sizeof(connect) && memcmp(out, connect, n) == 0);	/* names the codec */
+	CHECK(n == sizeof(bare) && memcmp(out, bare, n) == 0);
+	CHECK_EQ(types_of(&cc, t, sizeof(t)), 1u);	/* the module's display */
+	CHECK_EQ(t[0], DECT_CC_INFO);
+	CHECK_EQ(dect_cc_codec(&cc), DECT_CC_CODEC_G726);
+
+	/* released for a ring: the next call is ours, and has speech */
+	dect_cc_init(&cc);
+	dect_cc_set_overlap(&cc, 1);
+	cc.iwu.vendor_service = service_hook;
+	cc.iwu.vendor_ctx = &asked;
+	service_says(&cc, DECT_CC_SETUP, 1);
+	dect_cc_tick(&cc, 1000);
+	CHECK(!dect_cc_service_ending(&cc));
+	CHECK_EQ(dect_cc_release_reason(&cc, 0x00), 0);
+	CHECK(dect_cc_service_ending(&cc));
+	n = dect_nwk_build_hdr(out, sizeof(out), DECT_PD_CC, DECT_TI_ORIGINATOR, 0, DECT_CC_RELEASE_COM);
+	dect_cc_rx(&cc, out, n);
+	CHECK(!dect_cc_service_ending(&cc));
+	CHECK_EQ(dect_cc_setup_id(&cc, out, 7, out, 5, 0x80, NULL), 0);
+	CHECK(cc.incoming && !cc.service && !dect_cc_is_service(&cc));
 
 	/* a call that is dialling stays one, and without a module nothing changes */
 	dect_cc_init(&cc);

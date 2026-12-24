@@ -1325,6 +1325,34 @@ void dect_base_ring_watch(struct dect_base *b)
 }
 
 /*
+ * A ring for handset t: a vendor's service call it has open (a FRITZ!Fon C6
+ * opens one ahead of need) is no conversation, so it ends first
+ * ([CR 7490/A-0028 §3.1]). With one call at a time any handset's is in the
+ * way. 1: its {CC-RELEASE-COM} is still to come.
+ */
+static int service_end(struct dect_base *b, unsigned t, uint64_t now)
+{
+	int p, ending = 0;
+
+	for (p = -1; p < (int)DECT_BASE_SIDES; p++) {
+		struct dect_base_link *bl = dect_base_party_link(b, p);
+		struct dect_cc *cc = &bl->link.cc;
+
+		if (!bl->active || !cc->service || cc->incoming ||
+		    (dect_base_hs_of_link(b, &bl->link) != (int)t &&
+		     (p >= 0 || b->cfg.two_calls)))
+			continue;
+		if (dect_cc_busy(cc) && !dect_cc_release_reason(cc, 0x00u)) {
+			dect_base_log(b, "ring: ended the service call on "
+				      "handle %u", (unsigned)bl->handle);
+			dect_base_drain(b, p, now);
+		}
+		ending |= dect_cc_service_ending(cc);
+	}
+	return ending;
+}
+
+/*
  * A link in use is not released under the handset (§14.2.3): a voice call
  * on it -- the ring target's or, on the main link, another handset's --
  * makes this ring "busy" (call waiting is not built yet,
@@ -1335,6 +1363,7 @@ void dect_base_ring_watch(struct dect_base *b)
 static int ring_in_use(struct dect_base *b, uint64_t now)
 {
 	struct dect_base_ring *r = &b->ring;
+	int ending = service_end(b, r->hs, now);
 	int use = b->main_link.active ? dect_base_link_use(&b->main_link.link)
 				      : 0;
 	unsigned k;
@@ -1349,6 +1378,10 @@ static int ring_in_use(struct dect_base *b, uint64_t now)
 		r->state = DECT_BASE_RING_DONE;
 		return 1;
 	}
+	if (ending && !r->wait_since)
+		r->wait_since = now;
+	if (ending && now - r->wait_since < DECT_BASE_SERVICE_END_MS)
+		return 1;		/* until the handset confirms it */
 	if (use == 1 && !r->wait_since) {
 		r->wait_since = now;
 		dect_base_log(b, "ring: the link carries a list session or an "
@@ -1466,6 +1499,15 @@ void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 	if (r->state == DECT_BASE_RING_DONE)
 		return;
 
+	/* it answered the page, or came by itself, with a service call: once more */
+	if ((r->state == DECT_BASE_RING_WAIT_PAGE_RESP ||
+	     r->state == DECT_BASE_RING_PAGING) && bl->active &&
+	    bl->link.cc.service && dect_cc_busy(&bl->link.cc) &&
+	    dect_base_hs_of_link(b, &bl->link) == (int)r->hs) {
+		r->state = DECT_BASE_RING_IDLE;
+		r->wait_since = 0;
+	}
+
 	/*
 	 * Waiting for the page response. Send the SETUP anyway once the
 	 * deadline passes, so a handset that never answers the page the way
@@ -1562,7 +1604,14 @@ void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 		 */
 		if (ring_on_link(b, r->hs) && !(bl->active && link_is_target(b)))
 			ring_link_to_main(b, now);
-		if (bl->active && ring_on_link(b, r->hs) && link_is_target(b)) {
+		/*
+		 * Not over a link whose service call just ended: the C6 gave
+		 * that link up by itself and acknowledged no SETUP on it
+		 * (observed 2026-12-24). Release it as after any call, then
+		 * page.
+		 */
+		if (bl->active && ring_on_link(b, r->hs) && !bl->link.cc.service &&
+		    link_is_target(b)) {
 			dect_base_ring_setup(b, now, "a link was already up "
 					     "(lce.ring_on_link = setup)");
 			return;
@@ -1572,8 +1621,10 @@ void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 				      "-- a linked handset does not answer "
 				      "pages, and the page is what makes the "
 				      "chip allocate a traffic bearer");
-			dect_lapc_disconnect(&bl->link.lapc);
-			pump(b, bl);
+			if (!bl->link.cc.service || !b->cfg.nlr) {
+				dect_lapc_disconnect(&bl->link.lapc);
+				pump(b, bl);
+			}	/* else dect_base_nlr_tick() releases it */
 			r->release_until = now + DECT_BASE_RELEASE_WAIT_MS;
 			r->state = DECT_BASE_RING_RELEASING;
 			return;
@@ -2366,6 +2417,7 @@ void dect_base_side_ring_tick(struct dect_base *b, struct dect_base_call *c,
 {
 	unsigned k;
 
+	(void)service_end(b, (unsigned)c->target, now);
 	/* the main link's call ended meanwhile: ring there, as usual */
 	if (dect_base_main_free(b)) {
 		dect_base_log(b, "bridge: call %u: the main link is free -- "
@@ -2377,8 +2429,11 @@ void dect_base_side_ring_tick(struct dect_base *b, struct dect_base_call *c,
 	}
 	for (k = 0; k < DECT_BASE_SIDES && c->party == DECT_BASE_PARTY_PAGING;
 	     k++)
-		if (b->side[k].active && b->side[k].adopted == c->target &&
-		    !dect_cc_busy(&b->side[k].link.cc))
+		if (b->side[k].active &&
+		    dect_cc_service_ending(&b->side[k].link.cc))
+			continue;
+		else if (b->side[k].active && b->side[k].adopted == c->target &&
+			 !dect_cc_busy(&b->side[k].link.cc))
 			dect_base_side_ring_setup(b, c, k, now, "came up "
 				"(adopted, no page response)");
 		else if (link_is_own(b, (int)k, (unsigned)c->target, now))
@@ -3060,6 +3115,8 @@ static void call_in(struct dect_base *b, const struct dect_ctl_msg *m,
 	codec = dect_ctl_get(m, "codec");
 	c = dect_base_call_new(b);
 	r->sent = 1;
+	if (c)
+		(void)service_end(b, t, now);
 	/* a Part 3 handset in a bridged call: call waiting */
 	wp = DECT_BASE_PARTY_NONE;
 	if (b->n_hs && dect_base_hs_in_call(b, t)) {
@@ -3740,6 +3797,26 @@ static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
 	dect_link_drain(l, now);
 }
 
+/*
+ * The main link's handset is gone and the chip reported no release (a C6
+ * after a restart, bench 2026-12-24): what a module sends would go to
+ * no one, again and again. Release the link, so that the handset is paged.
+ */
+static void vendor_dead_link(struct dect_base *b)
+{
+	struct dect_base_link *bl = &b->main_link;
+	int i = bl->active && bl->link.lapc.failed == 2 &&
+		!dect_cc_busy(&bl->link.cc) ? vendor_record(b, &bl->link) : -1;
+
+	if (i < 0 || !vendor_of(b, (unsigned)i))
+		return;
+	dect_base_log(b, "vendor: DECT %u: its link is dead -- released "
+		      "(0x0202 on handle %u)", dect_base_slot(b, (unsigned)i),
+		      (unsigned)bl->handle);
+	chip_mail(b, 0x0202u, &bl->handle, 1);	/* [CR A-0127] */
+	dect_base_conn_down(b, bl->handle, 1);
+}
+
 /* A NWK message came in on link l. */
 static void vendor_rx(struct dect_base *b, struct dect_link *l,
 		      const struct dect_link_ind *ind, uint64_t now)
@@ -3843,6 +3920,7 @@ void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 			b->page_want |= 1u << i;
 		}
 	}
+	vendor_dead_link(b);
 	if (b->main_link.active)
 		vendor_send(b, &b->main_link.link, now);
 	for (k = 0; k < DECT_BASE_SIDES; k++)

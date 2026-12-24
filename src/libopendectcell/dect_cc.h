@@ -208,7 +208,7 @@ struct dect_cc {
 	 * for the next tick, when the owner knows whose call it is.
 	 */
 	uint8_t  service;
-	uint8_t  service_dialled;	/* it became one: its progress is the module's to show */
+	uint8_t  service_dialled;	/* it became a call: 1 to an entry the module named, 2 by hand */
 	uint8_t  service_esc[24];
 	uint8_t  service_esc_len;
 	/*
@@ -566,6 +566,9 @@ int dect_cc_busy(const struct dect_cc *cc);
 
 /* The handset's call is one without speech, list access or a vendor's service call: it gives way to a ring. */
 int dect_cc_is_service(const struct dect_cc *cc);
+
+/* We released a vendor's service call and the handset has not confirmed it yet. */
+int dect_cc_service_ending(const struct dect_cc *cc);
 
 /*
  * Queue a {CC-INFO} on the call in progress carrying `ies` as its
