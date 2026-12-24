@@ -14,3 +14,6 @@ source = "FRITZ!Box 7490 (OpenWrt 25.12.6, STUB 07.63), 2026-12-17; [CR 7490/A-0
 # source: G.722, audio both ways.
 # source: Only tested on the 7490.
 lce.ring_on_link = setup
+# source: The vendor's own messages (acknowledgement, name, contacts changed): [CR 7490/A-0022], [CR 7490/A-0024]. Only in
+# source: a build with VENDOR=avm.
+vendor.module = avm

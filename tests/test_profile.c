@@ -78,6 +78,7 @@ static void test_parse_and_layers(void)
 	CHECK_EQ(hp.cc_signal_external, 0x44u);
 	CHECK_EQ(hp.lce_release_after_call, 1u);	/* default */
 	CHECK_EQ(hp.lce_ring_on_link, 0u);		/* default: page */
+	CHECK_EQ(hp.vendor_module, 0u);			/* default: none */
 	CHECK_EQ(hp.cc_timer, 0u);
 
 	/* 43.5 is in the first range; 42.9 is not (42.9 < 42.10) */
@@ -330,8 +331,9 @@ static void test_avm_c6_file(void)
 	CHECK(strcmp(dev.extends, "avm") == 0);
 	dect_profile_resolve(&mfr, &dev, NULL, &hp);
 	CHECK_EQ(hp.lce_ring_on_link, 1u);		/* setup */
+	CHECK_EQ(hp.vendor_module, 1u);			/* DECT_VENDOR_AVM */
 	CHECK(dect_profile_describe(&hp, desc, sizeof(desc)) > 0);
-	CHECK(strcmp(desc, "lce.ring_on_link=setup") == 0);
+	CHECK(strcmp(desc, "lce.ring_on_link=setup vendor.module=avm") == 0);
 	/* the manufacturer layer alone changes nothing */
 	dect_profile_resolve(&mfr, NULL, NULL, &hp);
 	CHECK_EQ(hp.lce_ring_on_link, 0u);

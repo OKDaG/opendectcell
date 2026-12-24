@@ -77,6 +77,8 @@ static void record_wipe(struct dect_base *b, unsigned i)
 	b->last_seen_ms[i] = 0;
 	b->detached_ms[i] = 0;
 	memset(&b->note[i], 0, sizeof(b->note[i]));
+	memset(&b->vendor[i], 0, sizeof(b->vendor[i]));
+	b->vendor_gen[i] = 0;
 	b->page_want &= ~(1u << i);
 	b->rec_contacts[i] = NULL;
 	b->name[i][0] = '\0';
@@ -3604,6 +3606,165 @@ void dect_base_missed_changed_tick(struct dect_base *b)
 		dect_base_missed_due(b, i, dect_base_hs_lines(b, i), 0);
 }
 
+/* Record i's vendor module, NULL: none (docs/vendor-specific-support.md, step C). */
+static const struct dect_vendor_ops *vendor_of(const struct dect_base *b,
+					       unsigned i)
+{
+	return i < b->n_hs && b->loaded[i]
+	       ? dect_vendor_ops_get(b->prof[i].vendor_module) : NULL;
+}
+
+static struct dect_contacts *vendor_contacts(const struct dect_base *b,
+					     unsigned i)
+{
+	return b->rec_contacts[i] ? b->rec_contacts[i] : b->contacts;
+}
+
+/*
+ * The record whose module answers on link l. A handset may open a link for
+ * its own messages and name itself nowhere: then the one that last proved
+ * its identity on this handle, or any if all we hold have the same module.
+ * Good enough for an acknowledgement, not for more.
+ */
+static int vendor_record(const struct dect_base *b, const struct dect_link *l)
+{
+	const struct dect_vendor_ops *ops = NULL;
+	int first = -1;
+	unsigned i;
+
+	if (l->mm.adopted >= 0)
+		return l->mm.adopted;
+	for (i = 0; i < b->n_hs; i++)
+		if (b->loaded[i] && b->last_handle[i] == l->handle + 1u)
+			return (int)i;
+	for (i = 0; i < b->n_hs; i++) {
+		if (!b->loaded[i])
+			continue;
+		if (first >= 0 && vendor_of(b, i) != ops)
+			return -1;
+		if (first < 0) {
+			first = (int)i;
+			ops = vendor_of(b, i);
+		}
+	}
+	return first;
+}
+
+/* What the module of link l's handset has to say, onto the link. */
+static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
+{
+	int i = vendor_record(b, l);
+	const struct dect_vendor_ops *ops = i < 0 ? NULL : vendor_of(b, (unsigned)i);
+	const struct dect_contacts *c;
+	uint8_t msg[DECT_LAPC_MSG_MAX];
+	const char *what = "";
+	unsigned k;
+	size_t n;
+
+	if (!ops || !dect_vendor_busy(&b->vendor[i]))
+		return;
+	dect_base_hs_name(b, (unsigned)i, b->vendor[i].name,
+			  sizeof(b->vendor[i].name));
+	c = vendor_contacts(b, (unsigned)i);
+	b->vendor[i].contacts = 0;
+	for (k = 0; c && k < c->n; k++)
+		b->vendor[i].contacts += c->e[k].n_numbers;
+	if (dect_cc_busy(&l->cc))
+		b->vendor[i].expect = 0;	/* here it is */
+	while (l->ciss_n < DECT_LINK_CISS_MAX) {
+		/* nothing but answers in a call, to no one named, or before the handset that locates has proved its key */
+		n = ops->poll(&b->vendor[i], now,
+			      l->mm.adopted < 0 || dect_cc_busy(&l->cc) ||
+			      (l->mm.peer_cap.present && !l->mm.stats.located),
+			      msg, sizeof(msg), &what);
+		if (!n || dect_link_send_ciss(l, msg, n))
+			break;
+		dect_base_log(b, "vendor: DECT %u: %s sent",
+			      dect_base_slot(b, (unsigned)i), what);
+	}
+	dect_link_drain(l, now);
+}
+
+/* A NWK message came in on link l. */
+static void vendor_rx(struct dect_base *b, struct dect_link *l,
+		      const struct dect_link_ind *ind, uint64_t now)
+{
+	int i = ind->nwk_len ? vendor_record(b, l) : -1;
+	const struct dect_vendor_ops *ops = i < 0 ? NULL : vendor_of(b, (unsigned)i);
+	const struct dect_vendor_hs *v;
+	const char *what = ops ? ops->rx(&b->vendor[i], ind->nwk, ind->nwk_len)
+			       : NULL;
+
+	if (!what)
+		return;
+	v = &b->vendor[i];
+	if (ind->nwk[0] == DECT_PD_MM)
+		dect_base_log(b, "vendor: DECT %u: hardware %04x, firmware "
+			      "%04x%s", dect_base_slot(b, (unsigned)i), v->hw,
+			      v->fw, v->book_sum_known ? ", has a phonebook "
+			      "copy" : "");
+	else
+		dect_base_log(b, "vendor: DECT %u: %s", dect_base_slot(b,
+			      (unsigned)i), what);
+	vendor_send(b, l, now);
+}
+
+/* After a location registration the handset hears everything anew. */
+static void vendor_locate(struct dect_base *b, const struct dect_link *l)
+{
+	int i = dect_base_hs_of_link(b, l);
+	const struct dect_contacts *c;
+
+	if (i < 0 || !vendor_of(b, (unsigned)i))
+		return;
+	c = vendor_contacts(b, (unsigned)i);
+	dect_vendor_restart(&b->vendor[i], (uint8_t)(DECT_VENDOR_DUE_NAME |
+				(c ? DECT_VENDOR_DUE_CONTACTS : 0)));
+	b->vendor_gen[i] = c ? c->generation : 0;
+	b->vendor_paged &= ~(1u << i);
+}
+
+/* Record i's module has news: dect_base_vendor_tick() gets it to the handset. */
+static void vendor_due(struct dect_base *b, unsigned i, uint8_t due)
+{
+	if (!vendor_of(b, i))
+		return;
+	b->vendor[i].due |= due;
+	b->vendor_paged &= ~(1u << i);
+}
+
+void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
+{
+	unsigned i, k;
+
+	for (i = 0; i < b->n_hs; i++) {
+		const struct dect_contacts *c = vendor_contacts(b, i);
+		struct dect_vendor_hs *v = &b->vendor[i];
+
+		if (!vendor_of(b, i))
+			continue;
+		if (c && c->generation != b->vendor_gen[i]) {
+			b->vendor_gen[i] = c->generation;
+			vendor_due(b, i, DECT_VENDOR_DUE_CONTACTS);
+		}
+		if (dect_base_link_known(b, (int)i))
+			continue;
+		/* the link went before the acknowledgement: say it again */
+		v->due |= v->current;
+		v->current = 0;
+		v->expect = 0;
+		if (v->due && !(b->vendor_paged & (1u << i))) {
+			b->vendor_paged |= 1u << i;
+			b->page_want |= 1u << i;
+		}
+	}
+	if (b->main_link.active)
+		vendor_send(b, &b->main_link.link, now);
+	for (k = 0; k < DECT_BASE_SIDES; k++)
+		if (b->side[k].active)
+			vendor_send(b, &b->side[k].link, now);
+}
+
 /*
  * The Internal Names List changed -- a name saved, a handset added: tell
  * every handset that is up (§7.4.10.2.2: "at least ... that other PP", and
@@ -3941,6 +4102,7 @@ void dect_base_time_tick(struct dect_base *b, uint64_t now)
 			b->page_want &= ~(1u << i);
 			(void)dect_base_mwi_send(b, l, (unsigned)i);
 			(void)dect_base_missed_send(b, l, (unsigned)i);
+			vendor_send(b, l, now);
 			if (tu->with_time && base_clock(b, &dt, &off_s) &&
 			    dect_link_send_time(l, &dt) == 0) {
 				dect_base_log(b, "time: DECT %u: sent the date "
@@ -4000,6 +4162,10 @@ void dect_base_time_tick(struct dect_base *b, uint64_t now)
 		return;
 	}
 	if ((l->ciss_n || l->lapc.outstanding || l->lapc.txmsg_len) &&
+	    now - tu->sent_at < DECT_BASE_TIME_SENT_MS)
+		return;
+	/* a vendor module waits for the handset's answer, or for the list session its news makes the handset open */
+	if (vendor_of(b, (unsigned)i) && dect_vendor_busy(&b->vendor[i]) &&
 	    now - tu->sent_at < DECT_BASE_TIME_SENT_MS)
 		return;
 	if (!dect_cc_busy(&l->cc)) {
@@ -4153,6 +4319,7 @@ static void names_take(struct dect_base *b, struct dect_link *l)
 			      h->name[0] ? "\"" : "");
 		dect_base_names_spread(b, j);
 		dect_base_names_notify(b);
+		vendor_due(b, j, DECT_VENDOR_DUE_NAME);
 		if (b->ops && b->ops->named)
 			b->ops->named(b->ctx, j);
 	}
@@ -4593,7 +4760,7 @@ void dect_base_main_ids(struct dect_base *b, int cc_message)
 	}
 }
 
-void dect_base_main_located(struct dect_base *b)
+void dect_base_main_located(struct dect_base *b, uint64_t now)
 {
 	struct dect_base_link *bl = &b->main_link;
 	struct dect_time dt;
@@ -4602,6 +4769,12 @@ void dect_base_main_located(struct dect_base *b)
 	if (bl->link.mm.stats.located == bl->time_sent_for)
 		return;
 	bl->time_sent_for = bl->link.mm.stats.located;
+	/*
+	 * Before the date and time: a FRITZ!Fon C6 releases the link 20 ms
+	 * after it acknowledged those, when nothing of its vendor's came first.
+	 */
+	vendor_locate(b, &bl->link);
+	vendor_send(b, &bl->link, now);
 	/*
 	 * TS 102 527-3 §7.4.20.2: "If the system Date and Time on FT side is
 	 * valid, the FT shall systematically use the 'FT initiated Date and
@@ -5922,7 +6095,8 @@ static void main_mail(struct dect_base *b, const struct dect_mail *m,
 	 */
 	if (dect_base_main_registered(b) && b->ops && b->ops->registered)
 		b->ops->registered(b->ctx, now);
-	dect_base_main_located(b);
+	dect_base_main_located(b, now);
+	vendor_rx(b, &ml->link, &ind, now);
 	dect_base_main_enrolment(b);
 	if (b->ops && b->ops->call_up)
 		b->ops->call_up(b->ctx, now);
@@ -5968,7 +6142,9 @@ static void side_mail(struct dect_base *b, unsigned k,
 		sl->located_seen = sl->link.mm.stats.located;
 		dect_base_mwi_locate(b, &sl->link);
 		dect_base_missed_locate(b, &sl->link);
+		vendor_locate(b, &sl->link);
 	}
+	vendor_rx(b, &sl->link, &ind, now);
 	if (sl->link.cc.stats.rejected_identity != sl->rejected_seen) {
 		sl->rejected_seen = sl->link.cc.stats.rejected_identity;
 		dect_base_log(b, "side: turned away a call from a handset we are "
@@ -6123,6 +6299,7 @@ void dect_base_tick(struct dect_base *b, uint64_t now, int radio_on)
 	dect_base_nlr_tick(b, now);
 	dect_base_connect_tick(b, now);
 	dect_base_missed_changed_tick(b);
+	dect_base_vendor_tick(b, now);
 	for (k = 0; k < DECT_BASE_SIDES; k++)
 		if (b->side[k].active)
 			side_call(b, k, now);
@@ -6240,6 +6417,7 @@ int dect_base_ctl_admin(struct dect_base *b, const struct dect_ctl_msg *m,
 			      nm[0] ? "\"" : "");
 		dect_base_names_spread(b, (unsigned)i);
 		dect_base_names_notify(b);
+		vendor_due(b, (unsigned)i, DECT_VENDOR_DUE_NAME);
 		reply(r, NULL, "hs", v);
 		r->named = i;
 		return 1;

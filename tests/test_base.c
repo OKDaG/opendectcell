@@ -535,11 +535,122 @@ static void test_ring_on_link_finds_a_side_link(void)
 	n_sent = 0;
 }
 
+/* The last NWK message handed to LAPC on the main link since next_tx() was last called, and how many there were. */
+static uint8_t tx_msg[DECT_LAPC_MSG_MAX];
+static size_t tx_len;
+static unsigned tx_count;
+
+static void tx_keep(void *ctx, const uint8_t *msg, size_t len)
+{
+	(void)ctx;
+	memcpy(tx_msg, msg, len);
+	tx_len = len;
+	tx_count++;
+}
+
+static size_t next_tx(struct dect_base *b)
+{
+	size_t n = tx_len;
+
+	CHECK(tx_count <= 1u);
+	tx_len = tx_count = 0;
+	b->main_link.link.lapc.outstanding = 0;		/* acknowledged */
+	return n;
+}
+
+/*
+ * vendor.module = avm: the C6's start screen message is acknowledged on a link that names nobody, its name follows once the
+ * handset is known on the link, and the Contact List's change after that; nothing of it for another handset.
+ */
+static void test_vendor_module_follows_the_profile(void)
+{
+	static const uint8_t one[] = { 0x80, 0xa8, 0x03, 0x11, 0x22, 0x33, 0x44 };
+	static const uint8_t screen[] = { 0x63, 0x62, 0x7b, 0x08, 0x81, 0x0b, 0x74, 0x88, 0x03, 0x2a, 0x06, 0x00 };
+	static const uint8_t ack[] = { 0x63, 0x62, 0x7b, 0x06, 0x81, 0x0b, 0x74, 0x83, 0x01, 0x2a };
+	static const uint8_t name[] = { 0x63, 0x62, 0x7b, 0x0b, 0x81, 0x0b, 0x74, 0x82, 0x06, 0x01, 0x03, 'T', 'e', 's', 't' };
+	static const uint8_t book[] = { 0x63, 0x62, 0x7b, 0x0b, 0x81, 0x0b, 0x74, 0x94, 0x06, 0x02, 0x7d, 0x03, 0x03, 0x85, 0x83 };
+	static struct dect_contacts c;
+	struct dect_base b;
+	size_t n;
+	int module;
+
+	for (module = 0; module < 2; module++) {
+		dect_base_init(&b);
+		b.ops = &ops;
+		b.n_hs = 2;
+		b.loaded[0] = b.loaded[1] = 1;
+		b.hs[0].slot = 1;
+		b.hs[1].slot = 2;
+		memcpy(b.hs[0].port_id, one, sizeof(one));
+		b.hs[0].port_id_len = sizeof(one);
+		dect_base_load(&b, 0);
+		b.prof[0].vendor_module = (uint8_t)module;
+
+		/* nobody named, two handsets of different kinds: no answer */
+		dect_base_conn_up(&b, 1, 0);
+		dect_link_set_tx_log(&b.main_link.link, tx_keep, NULL);
+		hs_sends(&b, 1, screen, sizeof(screen));
+		CHECK_EQ(next_tx(&b), 0u);
+
+		/* the handle it proved itself on before: the acknowledgement, no more */
+		dect_base_conn_down(&b, 1, 0);
+		dect_base_conn_up(&b, 1, 0);
+		dect_link_set_tx_log(&b.main_link.link, tx_keep, NULL);
+		b.last_handle[0] = 2;
+		b.vendor[0].due = DECT_VENDOR_DUE_NAME;
+		hs_sends(&b, 1, screen, sizeof(screen));
+		n = next_tx(&b);
+		CHECK_EQ(n, module ? sizeof(ack) : 0u);
+		CHECK(!module || memcmp(tx_msg, ack, sizeof(ack)) == 0);
+		CHECK_EQ(next_tx(&b), 0u);
+
+		/* the handset is known: its name, then, acknowledged, the contacts */
+		CHECK_EQ(dect_mm_adopt(&b.main_link.link.mm, one, sizeof(one)), 1);
+		snprintf(b.name[0], sizeof(b.name[0]), "Test");
+		dect_contacts_init(&c);
+		c.n = 2;
+		c.e[0].n_numbers = 2;
+		c.e[1].n_numbers = 1;
+		c.generation = 7;
+		b.contacts = &c;
+		b.main_link.link.mm.peer_cap.present = 1;	/* it locates, and has not proved its key yet */
+		dect_base_tick(&b, 900, 0);
+		CHECK_EQ(next_tx(&b), 0u);
+		b.main_link.link.mm.peer_cap.present = 0;
+		dect_base_tick(&b, 1000, 0);
+		n = next_tx(&b);
+		CHECK_EQ(n, module ? sizeof(name) : 0u);
+		CHECK(!module || memcmp(tx_msg, name, sizeof(name)) == 0);
+		CHECK_EQ(next_tx(&b), 0u);
+		if (!module)
+			continue;
+		b.vendor[0].current = 0;		/* as its 0x83 does, test_vendor.c */
+		dect_base_tick(&b, 1100, 0);
+		n = next_tx(&b);
+		CHECK_EQ(n, sizeof(book));
+		CHECK(memcmp(tx_msg, book, sizeof(book)) == 0);
+		CHECK_EQ(b.vendor[1].due, 0u);
+
+		/* its link goes before the acknowledgement: one page for what is left, not one per tick */
+		dect_base_conn_down(&b, 1, 0);
+		b.page_want = 0;
+		dect_base_vendor_tick(&b, 1200);
+		CHECK_EQ(b.page_want, 1u);
+		CHECK_EQ(b.vendor[0].due, DECT_VENDOR_DUE_CONTACTS);
+		b.page_want = 0;
+		dect_base_vendor_tick(&b, 1300);
+		CHECK_EQ(b.page_want, 0u);
+	}
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
 int main(void)
 {
 	struct dect_base b;
 	char nm_buf[64];
 
+	test_vendor_module_follows_the_profile();
 	test_an_unproved_handset_is_not_seen();
 	test_verbose_logs_a_side_link();
 	test_ring_on_link_knows_whose_link_it_is();

@@ -33,6 +33,7 @@
 #include "dect_mm.h"
 #include "dect_profile.h"
 #include "dect_proto.h"
+#include "vendor/dect_vendor.h"
 
 struct dect_hs_rec {
 	unsigned slot;				/* chip subscription slot, 1..6 */
@@ -661,6 +662,10 @@ struct dect_base {
 	 */
 	struct dect_hs_profile prof[DECT_BASE_HS_MAX];
 	struct dect_base_cap cap[DECT_BASE_HS_MAX];	/* runtime, per record */
+	/* its vendor module's state (prof[i].vendor_module), and the Contact List's generation it was told of */
+	struct dect_vendor_hs vendor[DECT_BASE_HS_MAX];
+	unsigned vendor_gen[DECT_BASE_HS_MAX];
+	uint32_t vendor_paged;		/* bit i: paged once for what its module still has to say */
 	unsigned n_hs;			/* records in use, hs[0] first */
 	unsigned cur;			/* the current one */
 	struct dect_hs_rec rec;		/* hs[cur], being worked on */
@@ -1240,6 +1245,13 @@ void dect_base_missed_due(struct dect_base *b, unsigned i, uint8_t lines,
 			  int fresh);
 /* The Missed Calls List changed: every record hears the counts. */
 void dect_base_missed_changed_tick(struct dect_base *b);
+
+/*
+ * What the handsets' vendor modules have to say (prof[i].vendor_module): onto
+ * the links that are up; a handset without one is paged for it, once. A host
+ * that does not call dect_base_tick() calls it once per loop.
+ */
+void dect_base_vendor_tick(struct dect_base *b, uint64_t now);
 /* The Internal Names List changed: every handset that is up hears it. */
 void dect_base_names_notify(struct dect_base *b);
 
@@ -1362,7 +1374,7 @@ void dect_base_main_ids(struct dect_base *b, int cc_message);
  * when the host's clock is right (TS 102 527-3 §7.4.20.2), the list
  * change notices, the messages waiting and the missed calls.
  */
-void dect_base_main_located(struct dect_base *b);
+void dect_base_main_located(struct dect_base *b, uint64_t now);
 
 /*
  * Page responses (S3x). The lines a link's Line Settings List offers: those
