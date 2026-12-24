@@ -83,6 +83,23 @@ display shows the number and its own "Externer Anruf", not the caller's name; it
 (`dialwait`, the same for every handset). It keeps a base entry for each identity it registered with; delete the unused one in its menu.
 The run that found this: [vendor-specific-support.md §7.7](vendor-specific-support.md).
 
+### The AVM FRITZ!Fon C6
+
+Two C6 on a FRITZ!Box 7490 (OpenWrt 25.12.6, STUB 07.63), profile `avm-fritzfon-c6`. Calls in and out over SIP work,
+with audio both ways and G.722 (2026-12-17). What it does with the base's lists and names, seen on one of the two on
+2026-12-24:
+
+| What it does | What that means |
+|---|---|
+| Its <<TERMINAL-CAPABILITY>> profile octets are `02 00 00 00 00 40 92`, the same as the C4's: GAP, "no emission", NG-DECT Part 1, re-keying (EN 300 175-5 V2.9.1 §7.7.41) | it does **not** report NG-DECT Part 3, so no list access (TS 102 527-3 §7.4.10), and no packet data or Light Data Services either |
+| Opening its phonebook sends nothing over the air; the phonebook is empty or shows an error | the base's Contact List cannot reach it; a CardDAV book does not show up on it |
+| Its INT key places an internal call (basic service 0x98); it opens no list session | it does not read the Internal Names List |
+| After `rename` on the base it still shows its own "FRITZ!Fon" | our name for a handset is only served in the Internal Names List |
+
+Not checked yet: whether the caller's name shows on an internal call between two C6. How the vendor's base gives a C6
+its phonebook, its name and a door camera's picture is an open clean-room question (7490/Q-0024). An answer would lead to a
+vendor module ([vendor-specific-support.md](vendor-specific-support.md) §3, step C), not to a change of the standard lists.
+
 ## Adding a handset
 
 1. Register it, call in and out, and note what you see (the report form in [../CONTRIBUTING.md](../CONTRIBUTING.md)).
