@@ -175,7 +175,7 @@ static void test_contact_fields(void)
 static void test_list_command_answers_with_a_title(void)
 {
 	static const uint8_t session[] = { 0x81 };
-	static const uint8_t want[] = { 0x81, 0x81, 'T', 'e', 'l', 'e', 'f', 'o', 'n', 'b', 'u', 'c', 'h' };
+	static const uint8_t want[] = { 0x81, 0x81, 'T', 'e', 'l', 'e', 'f', 'o', 'n', 'b', 'u', 'c', 'h', 0 };
 	struct dect_vendor_hs v;
 	uint8_t out[32];
 

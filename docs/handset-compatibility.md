@@ -99,15 +99,20 @@ with audio both ways and G.722 (2026-12-17). What it does with the base's lists 
 In its {LOCATE-REQUEST} it sends an <<ESCAPE-TO-PROPRIETARY>> with EMC 0x0B74. Its sub-element 0x03 is `03 08 5e 04`:
 hardware 0x0803, firmware word 0x045E (*observed*; the layout is from [CR 7490/A-0024 §1.2]).
 
-What the vendor's 7490 host does (FRITZ!OS 07.63, *analysed*, [CR 7490/A-0024]; nothing of it is tested with our base):
+The table is what it does without a vendor module. In a build with `VENDOR=avm` the profile's `vendor.module` and
+`vendor.announce` serve it as the vendor's 7490 host does ([CR 7490/A-0022], [CR 7490/A-0024]). Observed on 2026-12-24
+on one of the two (hardware 0x0803, firmware word 0x045E):
 
-- **Phonebook:** from firmware word 0x0432 on it serves such a handset by the standard's list access, whatever the Part 3
-  bit says. The handset opens the session after a list change notice, the standard's <<EVENTS-NOTIFICATION>> wrapped in a
-  vendor escape (tag 0x94).
-- **Name:** a vendor escape in a {CC-FACILITY} (tag 0x82), at most 19 characters, acknowledged by the handset (tag 0x83).
-- **Door camera picture:** a JPEG of 240 x 253 pixels over a data channel with a protocol of its own.
+| Function | State |
+|---|---|
+| Name | works: the home screen shows the name given on the base (tag 0x82) |
+| Clock | works: home screen with time and date after the vendor's message (tag 0x84, local time). The user reported no time while it got only the standard's {FACILITY} |
+| Phonebook, names | works: after a list change notice (tag 0x94) it reads the Contact List, two proprietary fields and a title, and shows the names, umlauts too |
+| Phonebook, choosing an entry | **does not work**: the phonebook key starts a service call (0x27) that we do not serve; no numbers, no dialling |
+| Counters "Anrufe" and "Nachrichten" | shown as 0; we send no counters |
+| Door camera picture | not built. The vendor's host sends a JPEG of 240 x 253 pixels over a data channel with a protocol of its own (*analysed*) |
 
-None of this is built. It would be a vendor module ([vendor-specific-support.md](vendor-specific-support.md) §3, step C).
+Without `vendor.announce` it refuses the phonebook: "Funktion benötigt aktuelle FRITZ!Box".
 
 Not checked yet: whether the caller's name shows on an internal call between two C6.
 

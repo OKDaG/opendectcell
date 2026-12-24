@@ -17,3 +17,6 @@ lce.ring_on_link = setup
 # source: The vendor's own messages (acknowledgement, name, contacts changed): [CR 7490/A-0022], [CR 7490/A-0024]. Only in
 # source: a build with VENDOR=avm.
 vendor.module = avm
+# source: Without the introduction the C6 answers its phonebook key with "Funktion benoetigt aktuelle FRITZ!Box"; with it,
+# source: it reads the Contact List and shows it (observed 2026-12-24, 7490, one C6, firmware word 0x045E).
+vendor.announce = yes

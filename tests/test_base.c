@@ -607,7 +607,7 @@ static void test_vendor_module_follows_the_profile(void)
 			dect_base_iwu_lines(&b, &iwu, 1);
 			dect_iwu_handle(&iwu, q, sizeof(q), &o);
 			CHECK_EQ(o.count, (unsigned)module);
-			CHECK(!module || (o.len[0] == 14u && o.msg[0][1] == 0x81u));
+			CHECK(!module || (o.len[0] == 15u && o.msg[0][1] == 0x81u));
 			CHECK_EQ(iwu.session_emc, 0u);		/* only with vendor.announce */
 			b.prof[0].vendor_announce = 1;
 			dect_base_iwu_lines(&b, &iwu, 1);

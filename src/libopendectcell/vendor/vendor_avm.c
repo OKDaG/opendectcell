@@ -242,13 +242,14 @@ static size_t avm_announce(uint8_t *out, size_t cap)
  * Command 0x80 with the session identifier: a FRITZ!Fon C6 sends it after it
  * has read the names, and without an answer ends the session after 3 s and
  * starts over. Observed: it shows what follows the session identifier in our
- * 0x81 as the phonebook's title, one octet per character.
+ * 0x81 as the phonebook's title, one octet per character up to a zero; without
+ * the zero, what its memory holds behind it too.
  */
 static size_t avm_list_command(void *ctx, uint8_t cmd, const uint8_t *in,
 			       size_t n, uint8_t *out, size_t cap)
 {
 	static const char title[] = "Telefonbuch";
-	size_t len = sizeof(title) - 1u;
+	size_t len = sizeof(title);
 
 	(void)ctx;
 	if (cmd != 0x80u || n != 1u || cap < 2u + len)
