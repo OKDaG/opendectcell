@@ -420,6 +420,7 @@ struct dect_base_cfg {
 	int      basic_svc_set;	/* ... given as an option */
 	unsigned ring_ms;	/* ring= test timing */
 	unsigned ring_attach_ms;	/* ringattach= test timing */
+	int      ring_on_link;	/* ringlink: lce.ring_on_link = setup for all */
 	unsigned time_every_min;	/* the periodic date and time */
 	const char *pin;	/* the base PIN, decimal; NULL: none (S4d) */
 	/*
@@ -473,6 +474,12 @@ enum dect_base_ic_state {
 #define DECT_BASE_IC_NONE	(-2)	/* a party with no link yet */
 #define DECT_BASE_IC_PAGES	20u
 #define DECT_BASE_IC_PAGE_MS	3000u
+/*
+ * lce.ring_on_link: a link up this long without a word from whom is not the
+ * answer to a page (that names its handset at once), but one the handset
+ * opened for itself.
+ */
+#define DECT_BASE_OWN_LINK_MS	1000u
 #define DECT_BASE_IC_SVC	0x98u	/* internal call, wideband speech */
 
 struct dect_base_ic {
@@ -610,6 +617,15 @@ struct dect_base {
 	uint32_t foreign_seg;	/* segments for another handle than the main link's */
 	uint8_t  foreign_seg_handle;	/* ... the last one */
 	uint64_t last_seen_ms[DECT_BASE_HS_MAX];	/* record i's last segment */
+	/*
+	 * The connection handle record i's handset last proved its identity
+	 * on, plus 1; 0: none yet. A hint for lce.ring_on_link: a link the
+	 * handset opens for its own data names nobody.
+	 */
+	uint8_t  last_handle[DECT_BASE_HS_MAX];
+	/* when the main link and the side links came up */
+	uint64_t main_up_ms;
+	uint64_t side_up_ms[DECT_BASE_SIDES];
 	/*
 	 * When record i's handset last sent {DETACH} (API 153), 0: never. The detach is a segment
 	 * too, so it counts in last_seen_ms: the handset is detached while detached_ms[i] >=

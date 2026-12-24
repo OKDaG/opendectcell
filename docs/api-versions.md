@@ -1177,3 +1177,9 @@ stopped, EN 300 175-5 §9.5.1), or after 1 s; it used to go at LAPC's acknowledg
 connection takes the main link, the idle one it carried becomes a side link (`link_up` is called for it) and its handset is still answered; the library used to forget it while the chip kept it up.
 With no side link free it is released (0x0202). Layout change; behaviour changes for every host that sets `nlr` or serves more than one handset. Tests: `test_base.c`, `dial-refused.trace`,
 `promote.trace`, `call-in.trace`.
+
+**162.** dect_base.h, dect_profile.h, dect_proto.h, 2026-12-24, issue #28: **a handset can be rung over a link it holds open.** New profile key `lce.ring_on_link` (`page`, `setup`; default `page`):
+`struct dect_hs_profile` gains `lce_ring_on_link`, `struct dect_base_cfg` gains `ring_on_link` (`setup` for every handset; dect-stubd: `-a ringlink`), `struct dect_base` gains `last_handle`,
+`main_up_ms` and `side_up_ms`; new `DECT_BASE_OWN_LINK_MS` (1000). With `setup`, a call to a handset that holds a link sends the {CC-SETUP} over that link, with no release and no page; external
+calls, internal calls and calls on a side link alike. Only over the link of the handset called: one that has named itself, or one on the connection handle where that handset last proved its
+identity; otherwise it is paged as before. Layout change; a host and a handset that do not set it see no change. Tests: `test_base.c`, `test_profile.c`.
