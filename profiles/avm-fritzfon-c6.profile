@@ -20,4 +20,6 @@ vendor.module = avm
 # source: Without the introduction the C6 answers its phonebook key with "Funktion benoetigt aktuelle FRITZ!Box"; with it,
 # source: it reads the Contact List and shows it (observed 2026-12-24, 7490, one C6, firmware word 0x045E).
 # source: Calls from that phonebook, dialled by hand and incoming have speech both ways with the introduction (observed 2026-12-24).
+# source: Its keys for calls and messages, and answering a door call, work only once it was registered at a base that introduces
+# source: itself in the {ACCESS-RIGHTS-ACCEPT} ([CR 7490/A-0031] section A.1; observed 2026-12-25): register it again after this change.
 vendor.announce = yes
