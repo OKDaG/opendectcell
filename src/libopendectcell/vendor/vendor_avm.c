@@ -32,6 +32,7 @@
 #define AVM_TAG_TEXT		0x82u
 #define AVM_TAG_ACK		0x83u
 #define AVM_TAG_TIME		0x84u
+#define AVM_TAG_SYMBOLS		0x85u
 #define AVM_TAG_START_SCREEN	0x88u
 #define AVM_TAG_EVENT		0x94u
 /* in a service call, {CC-SETUP} and {CC-INFO} */
@@ -51,6 +52,9 @@
 #define AVM_TEXT_HS_NAME	0x03u
 #define AVM_TEXT_MAILBOX	0x07u	/* no text: an answering machine is on */
 #define AVM_TEXT_NO_MAILBOX	0x0Bu
+#define AVM_TEXT_NEWS		0x09u	/* no text: a counter is not 0 */
+#define AVM_TEXT_NO_NEWS	0x0Au
+#define AVM_SYMBOL_MAILBOX	0x01u	/* 0x02 alarm clock, 0x04 call diversion: not known here */
 #define AVM_COUNT_MESSAGES	1u
 #define AVM_COUNT_MISSED	2u
 #define AVM_COUNTERS		9u
@@ -205,6 +209,22 @@ static size_t avm_mailbox(const struct dect_vendor_hs *v, uint8_t *out,
 	return build(out, cap, AVM_TAG_TEXT, v->seq, &d, 1);
 }
 
+/* [CR 7490/A-0026 §1.5] */
+static size_t avm_hint(const struct dect_vendor_hs *v, uint8_t *out, size_t cap)
+{
+	uint8_t d = v->missed || v->messages ? AVM_TEXT_NEWS : AVM_TEXT_NO_NEWS;
+
+	return build(out, cap, AVM_TAG_TEXT, v->seq, &d, 1);
+}
+
+static size_t avm_symbols(const struct dect_vendor_hs *v, uint8_t *out,
+			  size_t cap)
+{
+	uint8_t d[2] = { 0x08, v->mailbox ? AVM_SYMBOL_MAILBOX : 0 };
+
+	return build(out, cap, AVM_TAG_SYMBOLS, v->seq, d, sizeof(d));
+}
+
 /* The standard's list change notice, in the vendor's envelope. */
 static size_t avm_contacts(const struct dect_vendor_hs *v, uint8_t *out,
 			   size_t cap)
@@ -226,6 +246,7 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 	static const uint8_t order[] = {
 		DECT_VENDOR_DUE_NAME, DECT_VENDOR_DUE_TIME,
 		DECT_VENDOR_DUE_COUNTERS, DECT_VENDOR_DUE_MAILBOX,
+		DECT_VENDOR_DUE_HINT, DECT_VENDOR_DUE_SYMBOLS,
 		DECT_VENDOR_DUE_CONTACTS,
 	};
 	unsigned k;
@@ -282,6 +303,13 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 		*what = v->mailbox ? "an answering machine is there" :
 				     "no answering machine";
 		return avm_mailbox(v, out, cap);
+	case DECT_VENDOR_DUE_HINT:
+		*what = v->missed || v->messages ? "there is something new" :
+						   "nothing new";
+		return avm_hint(v, out, cap);
+	case DECT_VENDOR_DUE_SYMBOLS:
+		*what = "the symbols";
+		return avm_symbols(v, out, cap);
 	default:
 		*what = "the contacts changed";
 		return avm_contacts(v, out, cap);

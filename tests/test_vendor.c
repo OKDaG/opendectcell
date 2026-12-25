@@ -162,6 +162,31 @@ static void test_counters_and_mailbox(void)
 	CHECK_EQ(v.due, DECT_VENDOR_DUE_CONTACTS);
 }
 
+static void test_hint_and_symbols(void)
+{
+	static const uint8_t news[] = { 0x63, 0x62, 0x7b, 0x07, 0x81, 0x0b, 0x74, 0x82, 0x02, 0x01, 0x09 };
+	static const uint8_t symbols[] = { 0x63, 0x62, 0x7b, 0x08, 0x81, 0x0b, 0x74, 0x85, 0x03, 0x02, 0x08, 0x00 };
+	struct dect_vendor_hs v;
+	uint8_t out[64];
+
+	memset(&v, 0, sizeof(v));
+	v.missed = 1;
+	dect_vendor_restart(&v, DECT_VENDOR_DUE_SYMBOLS | DECT_VENDOR_DUE_HINT);
+	CHECK_EQ(poll_at(&v, 0, 0, out), sizeof(news));
+	CHECK(memcmp(out, news, sizeof(news)) == 0);
+	v.missed = 0;
+	CHECK_EQ(poll_at(&v, 20000, 0, out), sizeof(news));	/* again, with what is true now */
+	CHECK_EQ(out[10], 0x0au);
+	(void)ack(&v, 1);
+	CHECK_EQ(poll_at(&v, 20001, 0, out), sizeof(symbols));
+	CHECK(memcmp(out, symbols, sizeof(symbols)) == 0);
+	v.mailbox = 1;
+	CHECK_EQ(poll_at(&v, 40001, 0, out), sizeof(symbols));
+	CHECK_EQ(out[11], 0x01u);
+	(void)ack(&v, 2);
+	CHECK_EQ(dect_vendor_busy(&v), 0);
+}
+
 static void test_time(void)
 {
 	/* 2026-12-24 18:14:13 */
@@ -373,6 +398,7 @@ int main(void)
 	test_name_is_latin1_and_19_long();
 	test_locate_says_what_it_is();
 	test_list_command_answers_with_a_title();
+	test_hint_and_symbols();
 	test_time();
 	test_counters_and_mailbox();
 	test_contact_fields();

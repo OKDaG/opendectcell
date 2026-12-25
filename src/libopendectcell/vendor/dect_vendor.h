@@ -25,6 +25,8 @@
 #define DECT_VENDOR_DUE_TIME		0x04u
 #define DECT_VENDOR_DUE_COUNTERS	0x08u
 #define DECT_VENDOR_DUE_MAILBOX		0x10u
+#define DECT_VENDOR_DUE_HINT		0x20u	/* something new, or nothing */
+#define DECT_VENDOR_DUE_SYMBOLS		0x40u
 
 #define DECT_VENDOR_ACKS	4u
 #define DECT_VENDOR_NAME_MAX	64u

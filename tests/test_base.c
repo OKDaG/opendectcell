@@ -698,7 +698,7 @@ static void test_vendor_module_follows_the_profile(void)
 			n = next_tx(&b);
 			CHECK_EQ(n, 29u);
 			CHECK(tx_msg[7] == 0x81u && tx_msg[11] == 1u && tx_msg[12] == 3u);
-			CHECK_EQ(b.vendor[0].due, DECT_VENDOR_DUE_MAILBOX);
+			CHECK_EQ(b.vendor[0].due, DECT_VENDOR_DUE_MAILBOX | DECT_VENDOR_DUE_HINT | DECT_VENDOR_DUE_SYMBOLS);
 			CHECK_EQ(b.vendor[1].due, 0u);
 			b.vendor[0].due = 0;
 			b.vendor[0].current = DECT_VENDOR_DUE_CONTACTS;
@@ -712,6 +712,15 @@ static void test_vendor_module_follows_the_profile(void)
 		CHECK_EQ(b.vendor[0].due, DECT_VENDOR_DUE_CONTACTS);
 		b.page_want = 0;
 		dect_base_vendor_tick(&b, 1300);
+		CHECK_EQ(b.page_want, 0u);
+		/* still left half a minute later: another page, but not for ever */
+		b.vendor_page_at = (uint64_t)1350 - 30000;
+		dect_base_vendor_tick(&b, 1350);
+		CHECK_EQ(b.page_want, 1u);
+		b.page_want = 0;
+		b.vendor_page_n = 8;
+		b.vendor_page_at = (uint64_t)1360 - 30000;
+		dect_base_vendor_tick(&b, 1360);
 		CHECK_EQ(b.page_want, 0u);
 
 		/* the main link's handset is gone and the chip said nothing: released, for a module's handset only */

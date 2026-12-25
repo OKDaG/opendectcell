@@ -3877,12 +3877,15 @@ static void vendor_locate(struct dect_base *b, const struct dect_link *l)
 				DECT_VENDOR_DUE_TIME |
 				DECT_VENDOR_DUE_COUNTERS |
 				DECT_VENDOR_DUE_MAILBOX |
+				DECT_VENDOR_DUE_HINT |
+				DECT_VENDOR_DUE_SYMBOLS |
 				(c ? DECT_VENDOR_DUE_CONTACTS : 0)));
 	if (c)
 		b->vendor_gen[i] = c->generation;
 	vendor_count(b, (unsigned)i);
 	(void)vendor_news(b, (unsigned)i);
 	b->vendor_paged &= ~(1u << i);
+	b->vendor_page_n = 0;
 }
 
 /* Record i's module has news: dect_base_vendor_tick() gets it to the handset. */
@@ -3892,7 +3895,11 @@ static void vendor_due(struct dect_base *b, unsigned i, uint8_t due)
 		return;
 	b->vendor[i].due |= due;
 	b->vendor_paged &= ~(1u << i);
+	b->vendor_page_n = 0;
 }
+
+#define VENDOR_PAGE_MS	30000u
+#define VENDOR_PAGES	8u		/* all handsets together */
 
 void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 {
@@ -3901,6 +3908,10 @@ void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 
 	if (news)
 		b->vendor_news_at = now + 1000u;
+	/* paged, and yet something is left: the link went too early. Page again, a few times */
+	if (b->vendor_paged && b->vendor_page_n < VENDOR_PAGES &&
+	    now - b->vendor_page_at >= VENDOR_PAGE_MS)
+		b->vendor_paged = 0;
 
 	for (i = 0; i < b->n_hs; i++) {
 		const struct dect_contacts *c = vendor_contacts(b, i);
@@ -3915,7 +3926,9 @@ void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 		}
 		if (news && vendor_news(b, i))
 			vendor_due(b, i, DECT_VENDOR_DUE_COUNTERS |
-					 DECT_VENDOR_DUE_MAILBOX);
+					 DECT_VENDOR_DUE_MAILBOX |
+					 DECT_VENDOR_DUE_HINT |
+					 DECT_VENDOR_DUE_SYMBOLS);
 		if (dect_base_link_known(b, (int)i))
 			continue;
 		/* the link went before the acknowledgement: say it again */
@@ -3924,6 +3937,8 @@ void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 		v->expect = 0;
 		if (v->due && !(b->vendor_paged & (1u << i))) {
 			b->vendor_paged |= 1u << i;
+			b->vendor_page_at = now;
+			b->vendor_page_n++;
 			b->page_want |= 1u << i;
 		}
 	}
