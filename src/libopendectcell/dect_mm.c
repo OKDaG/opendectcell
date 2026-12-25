@@ -642,6 +642,15 @@ static void send_access_accept(struct dect_mm *mm)
 		return;
 	off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off, DECT_IE_FIXED_IDENTITY,
 			      fixed_id, sizeof(fixed_id));
+	if (mm->access_model) {
+		uint8_t model[8];
+		size_t n = mm->access_model(mm->access_model_ctx, model,
+					    sizeof(model));
+
+		if (n && n <= sizeof(model))
+			off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
+					      DECT_IE_MODEL_IDENTIFIER, model, n);
+	}
 	off = put_codec_list(mm, b, off);	/* TS 102 527-1 7.3.1 */
 	txq_commit(mm, idx, off);
 	mm->state = DECT_MM_REGISTERED;

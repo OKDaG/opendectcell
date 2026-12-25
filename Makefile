@@ -159,9 +159,9 @@ $(BUILD)/test_base: tests/test_base.c $(TEST_BASE_SRC) src/libopendectcell/dect_
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(VENDOR_ALL_DEF) -Isrc/libopendectcell -o $@ tests/test_base.c $(TEST_BASE_SRC) -lm
 
-$(BUILD)/test_vendor: tests/test_vendor.c src/libopendectcell/vendor/dect_vendor.c $(VENDOR_ALL_SRC) src/libopendectcell/vendor/dect_vendor.h src/libopendectcell/dect_nwk.c src/libopendectcell/dect_time.c src/libopendectcell/dect_contacts.c tests/check.h
+$(BUILD)/test_vendor: tests/test_vendor.c src/libopendectcell/vendor/dect_vendor.c $(VENDOR_ALL_SRC) src/libopendectcell/vendor/dect_vendor.h src/libopendectcell/dect_nwk.c src/libopendectcell/dect_time.c src/libopendectcell/dect_contacts.c src/libopendectcell/dect_calls.c tests/check.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(SAN) $(VENDOR_ALL_DEF) -o $@ tests/test_vendor.c src/libopendectcell/vendor/dect_vendor.c $(VENDOR_ALL_SRC) src/libopendectcell/dect_nwk.c src/libopendectcell/dect_time.c src/libopendectcell/dect_contacts.c
+	$(CC) $(CFLAGS) $(SAN) $(VENDOR_ALL_DEF) -o $@ tests/test_vendor.c src/libopendectcell/vendor/dect_vendor.c $(VENDOR_ALL_SRC) src/libopendectcell/dect_nwk.c src/libopendectcell/dect_time.c src/libopendectcell/dect_contacts.c src/libopendectcell/dect_calls.c
 
 $(BUILD)/test_avm_data: tests/test_avm_data.c src/libopendectcell/vendor/vendor_avm_data.c src/libopendectcell/vendor/vendor_avm_data.h tests/avm_handset.h tests/check.h
 	@mkdir -p $(BUILD)

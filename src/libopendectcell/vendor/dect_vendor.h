@@ -40,6 +40,8 @@ struct dect_vendor_hs {
 	unsigned contacts;		/* numbers in its Contact List */
 	unsigned missed, messages;	/* missed calls not seen yet, voice messages waiting */
 	uint8_t  mailbox;		/* an account says how many messages wait */
+	struct dect_calls *calls;	/* the call lists, NULL: none */
+	uint8_t  tid;			/* its terminal id in them */
 	uint32_t clock;			/* the wall clock, local time, seconds from 1970; 0: not known */
 	/* the module's own */
 	uint8_t  seq;			/* of our last message */
@@ -53,8 +55,13 @@ struct dect_vendor_hs {
 	uint8_t  book_sum[4];		/* its phonebook copy's checksum */
 	uint8_t  book_sum_known;
 	uint8_t  speaker;		/* the call from its phonebook was dialled with the speaker key */
+	uint8_t  screen;		/* the list we draw for it: DECT_CALLS_*, or the module's own; 0: none */
+	uint8_t  from_inbox;		/* ... entered from the inbox */
+	uint8_t  top, rows;		/* its first entry shown, from 1, and how many are */
+	uint16_t marked;		/* its marked entry's identifier, in the inbox its row */
 };
 
+struct dect_calls;
 struct dect_contact;
 struct dect_contacts;
 struct dect_iwu_service;
@@ -64,8 +71,8 @@ struct dect_iwu_service;
 #define DECT_VENDOR_DOOR_PICTURE	1u	/* it has picture `id` */
 #define DECT_VENDOR_DOOR_TALK		2u	/* answered */
 #define DECT_VENDOR_DOOR_SPEAKER	3u	/* ... hands-free */
-/* What its key asks for (dect_vendor_ops.door_key); DECT_VENDOR_DOOR_SPEAKER too */
-#define DECT_VENDOR_DOOR_OPEN		4u
+#define DECT_VENDOR_DOOR_OPEN		4u	/* ... to open the door */
+#define DECT_VENDOR_DOOR_END		5u	/* the handset hangs up; no stage to show */
 
 struct dect_vendor_ops {
 	const char *name;
@@ -88,6 +95,12 @@ struct dect_vendor_ops {
 	 * the base introduces itself as one of the vendor's (vendor.announce).
 	 */
 	size_t (*announce)(uint8_t *out, size_t cap);
+	/*
+	 * The same at the registration, a <<MODEL-IDENTIFIER>> for the
+	 * {ACCESS-RIGHTS-ACCEPT}: what the handset remembers of its base.
+	 */
+	const uint8_t *model;
+	size_t   n_model;
 	/* struct dect_iwu.vendor_fields and .vendor_field, with vendor.announce */
 	const uint8_t *fields;
 	size_t   n_fields;
@@ -99,6 +112,9 @@ struct dect_vendor_ops {
 	int (*service)(void *ctx, const struct dect_contacts *c,
 		       const uint8_t *esc, size_t n,
 		       struct dect_iwu_service *act);
+	/* struct dect_iwu.vendor_key, likewise */
+	int (*service_key)(void *ctx, const struct dect_contacts *c, uint8_t key,
+			   struct dect_iwu_service *act);
 	/*
 	 * A call from the door: the escape of our {CC-SETUP}, and what the
 	 * handset is shown at each stage, as {CC-INFO}s in act; opener: a key
@@ -107,7 +123,7 @@ struct dect_vendor_ops {
 	size_t (*door_escape)(uint8_t *out, size_t cap);
 	void (*door)(unsigned stage, const char *name, uint16_t id, int opener,
 		     struct dect_iwu_service *act);
-	unsigned (*door_key)(uint8_t key);
+	unsigned (*door_key)(uint8_t key);	/* what it asks for: a stage, or 0 */
 	/* A proprietary list access command: struct dect_iwu.vendor_command, ctx is the struct dect_vendor_hs. */
 	size_t (*list_command)(void *ctx, uint8_t cmd, const uint8_t *in,
 			       size_t n, uint8_t *out, size_t cap);

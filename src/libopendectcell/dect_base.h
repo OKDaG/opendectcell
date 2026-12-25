@@ -648,6 +648,8 @@ struct dect_base {
 	int      reg_open;
 	unsigned reg_wrong;		/* wrong PINs since the window opened (API 155) */
 	uint64_t reg_open_until;	/* 0: until closed */
+	uint8_t  reg_picked;	/* the owner picked a profile for this window's handset */
+	uint8_t  reg_module;	/* ... whose module introduces us (vendor.announce), or 0 */
 	/* the Contact List the host keeps, NULL: none (S5a) */
 	struct dect_contacts *contacts;
 	/* the call lists the host keeps, NULL: none (S4a) */

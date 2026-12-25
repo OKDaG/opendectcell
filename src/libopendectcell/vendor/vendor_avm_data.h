@@ -49,6 +49,7 @@ struct dect_avm_data {
 	uint8_t  hs;			/* the handset's internal number, in every command */
 	uint32_t space;			/* its free octets, as it says */
 	uint16_t ids[DECT_AVM_PICTURE_IDS];
+	uint8_t  result;		/* the last command's, as the handset gave it */
 	uint8_t  n_ids;
 	uint64_t deadline;		/* of the command */
 

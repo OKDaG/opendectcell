@@ -65,8 +65,9 @@ static void hs_frame(void)
 	if (f[5] & 0x40) {
 		uint8_t a[10] = { 0, 0, f[0], f[1], 0, 0x48, 0x8a, 0xe9, 0xaa, 0x55 };
 
-		hs.seq = 1;
-		a[0] = 1;
+		hs.seq = 0x12FE;		/* not fixed ([CR 7490/A-0031 §A.3]) */
+		a[0] = 0xFE;
+		a[1] = 0x12;
 		hs.base = seq;
 		say(a, sizeof(a));
 		return;

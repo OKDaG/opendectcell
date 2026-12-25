@@ -330,6 +330,12 @@ struct dect_mm {
 	size_t (*locate_escape)(void *ctx, int adopted, uint8_t *out, size_t cap);
 	void    *locate_escape_ctx;
 	/*
+	 * Optional: the contents of a <<MODEL-IDENTIFIER>> for the
+	 * {ACCESS-RIGHTS-ACCEPT}, at most cap octets; 0: none.
+	 */
+	size_t (*access_model)(void *ctx, uint8_t *out, size_t cap);
+	void    *access_model_ctx;
+	/*
 	 * The record a {DETACH} named (API 155), or -1. A {DETACH} is not authenticated, so it never
 	 * adopts: it only names a handset we hold, and the base stamps that record.
 	 */

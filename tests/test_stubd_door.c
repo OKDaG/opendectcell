@@ -125,11 +125,11 @@ static uint64_t play(unsigned offset, unsigned ms)
 {
 	uint64_t t0 = stubd_test_ms;
 	unsigned f = 0;
-	uint8_t down[2] = { 0x7e, 0x7e }, up[2] = { 0x7e, 0x7e }, out[2];
+	uint8_t down[2] = { 0x7e, 0x7e }, up[2] = { 0, 0 }, out[2];	/* the handset idles with zeros */
 
 	while (stubd_test_ms - t0 < ms && door_up(&s) && !s.door.shown) {
 		if ((f + offset) % 2u == 0) {		/* a new pair, both ways */
-			up[0] = up[1] = 0x7e;
+			up[0] = up[1] = 0;
 			if (hs.tx_n) {
 				size_t n = hs.tx_n < 2u ? hs.tx_n : 2u;
 
@@ -167,7 +167,7 @@ static void test_picture_arrives(void)
 		CHECK_EQ(mails[0].param[0], 2u);
 		CHECK_EQ(mails[0].param[1], 0x4Fu);
 		CHECK_EQ(mails[0].param[2], 2u);
-		CHECK_EQ(mails[0].param[5], 0u);
+		CHECK_EQ(mails[0].param[5], 2u);
 		hs.bad_ok = 1;
 		confirm();
 		CHECK_EQ(mails[1].prim, 0x022D);
@@ -213,6 +213,28 @@ static void test_answered_meanwhile(void)
 	door_tick(&s, stubd_test_ms += 100);
 	CHECK(!door_busy(&s));
 	CHECK_EQ(hs.pictures, 0u);
+}
+
+/* The call rings in G.722: no change, the channel at once. */
+static void test_wideband(void)
+{
+	struct dect_mail m = { .prim = 0x0242, .param_len = 4, .param = { 2, 0x41, 2, 0 } };
+
+	write_picture(5000);
+	ringing();
+	s.base.main_link.link.cc.chosen_codec = DECT_CC_CODEC_G722;
+	door_tick(&s, stubd_test_ms);
+	door_tick(&s, stubd_test_ms);
+	CHECK_EQ(s.base.main_link.link.cc.codec_change, 0u);
+	CHECK_EQ(n_mails, 1u);
+	CHECK_EQ(mails[0].prim, 0x0230);
+	CHECK_EQ(mails[0].param[5], 2u);
+	CHECK_EQ(door_confirmed(&s, &m), 1);
+	door_tick(&s, stubd_test_ms);
+	CHECK(door_up(&s));
+	hs.bad_ok = 1;
+	CHECK(play(1, 9000) < 3000);
+	CHECK_EQ(hs.pictures, 1u);
 }
 
 /* Not ciphered yet: it waits. The change refused: no channel. Answered during the change: the speech has it. */
@@ -334,5 +356,6 @@ int main(void)
 	test_codec_change();
 	test_no_picture();
 	test_fetch();
+	test_wideband();
 	return CHECK_DONE();
 }

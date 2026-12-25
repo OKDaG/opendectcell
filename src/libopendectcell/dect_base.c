@@ -1218,8 +1218,9 @@ void dect_base_ring_setup(struct dect_base *b, uint64_t now, const char *why)
 						b->rec.cc_port_id_len,
 						b->rec.cc_fixed_id,
 						b->rec.cc_fixed_id_len,
-						DECT_SIGNAL_ALERT_PATTERN1,
-						!dect_base_ring_narrow(b), esc,
+						dect_base_ring_svc(b, b->ring.hs,
+							dect_base_ring_narrow(b)),
+						DECT_SIGNAL_ALERT_PATTERN1, esc,
 						n)) {
 			dect_base_ring_callinfo(b, 0);
 			b->ring.state = DECT_BASE_RING_DONE;
@@ -3005,12 +3006,19 @@ static void door_keys_tick(struct dect_base *b, struct dect_base_call *c,
 							      : "");
 	if (what == DECT_VENDOR_DOOR_SPEAKER && cc->state == DECT_CC_ST_ACTIVE)
 		door_show(b, c, DECT_VENDOR_DOOR_SPEAKER, 0, now);
+	if (what == DECT_VENDOR_DOOR_END && cc->state == DECT_CC_ST_ACTIVE) {
+		if (dect_cc_release(cc) == 0)
+			dect_base_drain(b, c->party, now);
+		return;
+	}
 	if (what == DECT_VENDOR_DOOR_OPEN && code && *code) {
 		if (!c->answered) {
 			c->answered = 1;
 			c->answered_at = now;
 			dect_base_call_event(b, c, "answered", NULL, NULL);
 		}
+		if (cc->state == DECT_CC_ST_ACTIVE)
+			door_show(b, c, DECT_VENDOR_DOOR_OPEN, 0, now);
 		c->open_n = 0;
 		c->open_at = c->answered_at + DOOR_ANSWER_MS;
 		if (c->open_at < now)
@@ -3313,8 +3321,8 @@ static void call_in(struct dect_base *b, const struct dect_ctl_msg *m,
 	c->door = !intern && num && *num && b->cfg.door_number &&
 		  !strcmp(num, b->cfg.door_number) && b->prof[t].vendor_announce &&
 		  vendor_of(b, t) && vendor_of(b, t)->door_escape;
-	if (c->door)		/* a full slot first, see dect_cc_setup_service() */
-		c->narrow = 1;
+	if (c->door)		/* the picture's channel needs the long slot, whatever the far end speaks */
+		c->narrow = 0;
 	if (wp != DECT_BASE_PARTY_NONE) {
 		if (dect_base_call_waiting(b, c, wp, &clip, now)) {
 			c->id = 0;
@@ -3865,18 +3873,10 @@ static int base_clock(struct dect_base *b, struct dect_time *dt, long *off_s);
 /* The base's wall clock in seconds from 1970, local time; 0: not known to be right. */
 static uint32_t vendor_clock(struct dect_base *b)
 {
-	static const uint16_t before[] = { 0, 31, 59, 90, 120, 151, 181, 212,
-					   243, 273, 304, 334 };
 	struct dect_time dt;
-	uint32_t y, days;
 	long off_s;
 
-	if (!base_clock(b, &dt, &off_s) || dt.month < 1u || dt.month > 12u)
-		return 0;
-	y = 30u + dt.year;			/* from 1970 to 20yy */
-	days = y * 365u + (y + 1u) / 4u + before[dt.month - 1u] + dt.day - 1u +
-	       (dt.year % 4u == 0 && dt.month > 2u);
-	return ((days * 24u + dt.hour) * 60u + dt.minute) * 60u + dt.second;
+	return base_clock(b, &dt, &off_s) ? dect_time_seconds(&dt) : 0;
 }
 
 /* The missed calls and the messages waiting for record i, for its module; 1: they changed. */
@@ -3901,6 +3901,9 @@ static int vendor_news(struct dect_base *b, unsigned i)
 		  !t->mwi_known != !v->mailbox;
 	v->missed = missed;
 	v->messages = messages;
+	v->calls = b->call_lists;		/* for the lists its module draws */
+	v->tid = (uint8_t)dect_base_slot(b, i);
+	v->clock = vendor_clock(b);
 	v->mailbox = t->mwi_known != 0;
 	return changed;
 }
@@ -5157,6 +5160,7 @@ void dect_base_iwu_lines(const struct dect_base *b, struct dect_iwu *iwu,
 	iwu->n_vendor_fields = ops ? ops->n_fields : 0;
 	iwu->vendor_field = ops ? ops->field : NULL;
 	iwu->vendor_service = ops ? ops->service : NULL;
+	iwu->vendor_key = ops ? ops->service_key : NULL;
 	iwu->calls = b->call_lists;
 	for (r = 0; r < b->n_remote; r++)
 		(void)dect_iwu_add_handset(iwu, b->remote_id[r], b->remote_name[r]);
@@ -5618,13 +5622,52 @@ static int progress_for(void *ctx, const uint8_t *ipui, size_t len)
 	return b->prof[i].cc_progress_in_band ? 1 : 0;
 }
 
+/*
+ * Whose module introduces us to the handset that registers on the main link:
+ * by the profile picked for it when the window was opened, or that of the
+ * record it registers into, which the link serves by now: its own when it
+ * registers again. As the vendor's host, not to a handset that says it is
+ * another maker's ([CR 7490/A-0022 §3.1]).
+ */
+static const struct dect_vendor_ops *registering(const struct dect_base *b)
+{
+	const struct dect_mm *mm = &b->main_link.link.mm;
+	const struct dect_vendor_ops *ops = NULL;
+
+	if (b->reg_picked)
+		ops = dect_vendor_ops_get(b->reg_module);
+	else if (b->cur < b->n_hs && b->prof[b->cur].vendor_announce)
+		ops = dect_vendor_ops_get(b->prof[b->cur].vendor_module);
+	if (ops && mm->peer_model_len >= 2u &&
+	    (mm->peer_model[0] << 8 | mm->peer_model[1]) != ops->emc)
+		return NULL;
+	return ops;
+}
+
 /* dect_mm's question at a {LOCATE-ACCEPT}: the vendor's introduction, if the profile asks for it (vendor.announce). */
 static size_t locate_escape(void *ctx, int adopted, uint8_t *out, size_t cap)
 {
 	const struct dect_base *b = ctx;
-	const struct dect_vendor_ops *ops = adopted < 0 ? NULL : vendor_of(b, (unsigned)adopted);
+	const struct dect_vendor_ops *ops = NULL;
 
-	return ops && ops->announce && b->prof[adopted].vendor_announce ? ops->announce(out, cap) : 0;
+	if (adopted >= 0 && b->prof[adopted].vendor_announce)
+		ops = vendor_of(b, (unsigned)adopted);
+	else if (adopted < 0 && b->main_link.link.mm.subscribed)
+		ops = registering(b);		/* registered on this link, not a record of ours yet */
+	return ops && ops->announce ? ops->announce(out, cap) : 0;
+}
+
+/* dect_mm's question at an {ACCESS-RIGHTS-ACCEPT}: the same for a registration. */
+static size_t access_model(void *ctx, uint8_t *out, size_t cap)
+{
+	struct dect_base *b = ctx;
+	const struct dect_vendor_ops *ops = registering(b);
+
+	if (!ops || !ops->n_model || ops->n_model > cap)
+		return 0;
+	memcpy(out, ops->model, ops->n_model);
+	dect_base_log(b, "reg: the base introduces itself as one of %s's", ops->name);
+	return ops->n_model;
 }
 
 /* dect_link's question for a handset's new call: its call id. */
@@ -5744,6 +5787,8 @@ static void link_cc_cfg(struct dect_base *b, struct dect_link *l)
 	l->call_status_ctx = b;
 	l->mm.locate_escape = locate_escape;
 	l->mm.locate_escape_ctx = b;
+	l->mm.access_model = access_model;
+	l->mm.access_model_ctx = b;
 	/* our one line for FP-managed selection ('None', §7.4.5.2.4) */
 	dect_cc_set_default_line(&l->cc, DECT_BASE_LINE_ID,
 				 DECT_CALLINFO_NDT_DELAY);

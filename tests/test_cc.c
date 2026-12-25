@@ -3166,6 +3166,50 @@ static void service_says(struct dect_cc *cc, uint8_t type, uint8_t what)
 	dect_cc_rx(cc, buf, n);
 }
 
+static int key_hook(void *ctx, const struct dect_contacts *c, uint8_t key, struct dect_iwu_service *act)
+{
+	(void)ctx;
+	(void)c;
+	if (key == 0x88)
+		act->release = 1;
+	if (key == 0x85) {
+		act->n_info = 1;
+		act->info_len[0] = 3;
+		memcpy(act->info[0], "\x28\x01\x0c", 3);
+	}
+	return key >= 0x80;
+}
+
+/* Keys in a vendor's connected service call go to its module, before that and in a normal call they do not. */
+static void test_vendor_service_keys(void)
+{
+	static const uint8_t down[] = { 0x03, 0x7b, 0x2c, 0x01, 0x85 }, back[] = { 0x03, 0x7b, 0x2c, 0x01, 0x88 };
+	static const uint8_t answer[] = { 0x83, 0x7b, 0x28, 0x01, 0x0c };
+	struct dect_cc cc;
+	uint8_t t[8], out[64];
+	unsigned asked = 0;
+	size_t n;
+
+	dect_cc_init(&cc);
+	dect_cc_set_overlap(&cc, 1);
+	cc.iwu.vendor_service = service_hook;
+	cc.iwu.vendor_key = key_hook;
+	cc.iwu.vendor_ctx = &asked;
+	service_says(&cc, DECT_CC_SETUP, 1);
+	dect_cc_tick(&cc, 1000);
+	service_says(&cc, DECT_CC_INFO, 2);		/* connected */
+	(void)types_of(&cc, t, sizeof(t));
+	CHECK_EQ(cc.state, DECT_CC_ST_ACTIVE);
+	dect_cc_rx(&cc, down, sizeof(down));
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == sizeof(answer) && !memcmp(out, answer, n));
+	(void)dect_cc_keypad(&cc, &n);
+	CHECK_EQ(n, 0u);
+	dect_cc_rx(&cc, back, sizeof(back));
+	n = dect_cc_poll(&cc, out, sizeof(out));
+	CHECK(n == 4u && out[1] == DECT_CC_RELEASE && out[2] == 0xe2 && out[3] == 0);
+}
+
 static void test_vendor_service_call(void)
 {
 	static const uint8_t connect[] = { 0x83, 0x07, 0x7c, 0x04, 0x90, 0x02, 0x00, 0x84 };
@@ -3382,11 +3426,11 @@ static void test_setup_service(void)
 	uint8_t out[DECT_LAPC_MSG_MAX];
 
 	dect_cc_init(&cc);
-	CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x41, 0, esc, sizeof(esc)), 0);
+	CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x80, 0x41, esc, sizeof(esc)), 0);
 	CHECK_EQ(dect_cc_poll(&cc, out, sizeof(out)), sizeof(want));
 	CHECK(memcmp(out, want, sizeof(want)) == 0);
 	CHECK_EQ(cc.state, DECT_CC_ST_CALL_PRESENT);
-	CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x41, 0, esc, sizeof(esc)), -1);
+	CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x80, 0x41, esc, sizeof(esc)), -1);
 	dect_cc_rx(&cc, alerting, sizeof(alerting));
 	CHECK_EQ(cc.state, DECT_CC_ST_RINGING);
 	dect_cc_rx(&cc, connect, sizeof(connect));
@@ -3394,11 +3438,23 @@ static void test_setup_service(void)
 	CHECK_EQ(dect_cc_codec_change(&cc), 1);		/* its speech is to be G.722 */
 
 	/* in G.722 from the start */
-	dect_cc_init(&cc);
-	CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x41, 1, esc, sizeof(esc)), 0);
-	CHECK_EQ(dect_cc_poll(&cc, out, sizeof(out)), sizeof(want));
-	CHECK(out[25] == 0x03 && out[27] == 0x81);
-	CHECK_EQ(dect_cc_codec(&cc), DECT_CC_CODEC_G722);
+	{
+		static const uint8_t g722[] = {
+			0xe0, 0x88, 0xe4, 0x41, 0x7c, 0x07, 0x90, 0x03, 0x00, 0x01, 0x02, 0x00, 0x84, 0x7b
+		};
+		static const uint8_t agreed[] = { 0x83, 0x07, 0x7c, 0x04, 0x90, 0x03, 0x00, 0x81 };
+
+		dect_cc_init(&cc);
+		CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x88, 0x41, esc, sizeof(esc)), 0);
+		CHECK_EQ(dect_cc_poll(&cc, out, sizeof(out)), sizeof(want) + 3u);
+		CHECK(memcmp(out + 18, g722, sizeof(g722)) == 0);
+		CHECK_EQ(dect_cc_codec(&cc), DECT_CC_CODEC_G722);
+		dect_cc_rx(&cc, alerting, sizeof(alerting));
+		CHECK_EQ(dect_cc_codec(&cc), DECT_CC_CODEC_G722);
+		dect_cc_rx(&cc, agreed, sizeof(agreed));
+		CHECK_EQ(cc.state, DECT_CC_ST_ACTIVE);
+		CHECK_EQ(dect_cc_codec_change(&cc), 0);		/* nothing to change */
+	}
 
 	/* the change to G.722 while it rings, for the picture; and again when it answers with G.726 */
 	{
@@ -3412,7 +3468,7 @@ static void test_setup_service(void)
 
 		dect_cc_init(&cc);
 		CHECK_EQ(dect_cc_change_codec(&cc), -1);
-		CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x41, 0, esc, sizeof(esc)), 0);
+		CHECK_EQ(dect_cc_setup_service(&cc, port, sizeof(port), fixed, sizeof(fixed), 0x80, 0x41, esc, sizeof(esc)), 0);
 		(void)dect_cc_poll(&cc, out, sizeof(out));
 		CHECK_EQ(dect_cc_change_codec(&cc), -1);		/* it does not ring yet */
 		dect_cc_rx(&cc, alerting, sizeof(alerting));
@@ -3446,6 +3502,7 @@ static void test_setup_service(void)
 int main(void)
 {
 	test_vendor_service_call();
+	test_vendor_service_keys();
 	test_setup_collision_releases_the_handsets_call();
 	test_insufficient_resources_represents_the_setup();
 	test_other_release_reasons_are_not_represented();

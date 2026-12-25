@@ -258,6 +258,8 @@ static const uint8_t g726_only[] = { CODEC_NEGOTIATION, CODEC_ID_G726, 0x00,
 				     0x04u | CODEC_LAST };	/* full slot */
 static const uint8_t g722_only[] = { CODEC_NEGOTIATION, CODEC_ID_G722, 0x00,
 				     0x01u | CODEC_LAST };
+static const uint8_t g722_g726[] = { CODEC_NEGOTIATION, CODEC_ID_G722, 0x00, 0x01u,
+				     CODEC_ID_G726, 0x00, 0x04u | CODEC_LAST };
 
 /* Append both identity IEs; either may be omitted, neither may fail the call. */
 static size_t put_identity(uint8_t *b, size_t off, const struct dect_clip *id)
@@ -377,9 +379,10 @@ int dect_cc_setup_id(struct dect_cc *cc, const uint8_t *port_id,
 
 int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 			  size_t port_id_len, const uint8_t *fixed_id,
-			  size_t fixed_id_len, uint8_t signal, int wideband,
-			  const uint8_t *esc, size_t esc_len)
+			  size_t fixed_id_len, uint8_t basic_service,
+			  uint8_t signal, const uint8_t *esc, size_t esc_len)
 {
+	int wideband = (basic_service & 0x0Fu) == 0x08u;
 	unsigned idx;
 	uint8_t *b;
 	size_t off;
@@ -401,7 +404,8 @@ int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 				      fixed_id_len);
 	if (off)
 		off = dect_nwk_put_fixed_ie(b, DECT_LAPC_MSG_MAX, off,
-					    DECT_IE_BASIC_SERVICE, 0x80u);
+					    DECT_IE_BASIC_SERVICE,
+					    0x80u | (basic_service & 0x0Fu));
 	if (off)
 		off = dect_nwk_put_fixed_ie(b, DECT_LAPC_MSG_MAX, off,
 					    DECT_IE_SIGNAL, signal);
@@ -409,8 +413,9 @@ int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 	if (off)
 		off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
 				      DECT_IE_CODEC_LIST,
-				      wideband ? g722_only : g726_only,
-				      sizeof(g722_only));
+				      wideband ? g722_g726 : g726_only,
+				      wideband ? sizeof(g722_g726)
+					       : sizeof(g726_only));
 	if (off)
 		off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
 				      DECT_IE_ESCAPE_TO_PROPRIETARY, esc,
@@ -1299,26 +1304,21 @@ void dect_cc_codec_changed(struct dect_cc *cc)
 		txq_commit(cc, idx, off);
 }
 
-static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
+static void service_act(struct dect_cc *cc, const struct dect_iwu_service *act)
 {
-	struct dect_iwu_service act;
 	unsigned idx;
 	uint8_t *b;
 	size_t off;
 
-	if (cc->incoming || !cc->iwu.vendor_service ||
-	    (!cc->service && (cc->state != DECT_CC_ST_OVERLAP || cc->keypad_len)))
-		return 0;
-	memset(&act, 0, sizeof(act));
-	if (!cc->iwu.vendor_service(cc->iwu.vendor_ctx, cc->iwu.contacts, esc,
-				    n, &act))
-		return cc->service != 0;
-	if (!cc->service)
-		cc->service = 1;
-	if (act.connect && cc->service == 1u && (b = txq_slot(cc, &idx))) {
+	if (act->connect && cc->service == 1u && (b = txq_slot(cc, &idx))) {
 		off = dect_nwk_build_hdr(b, DECT_LAPC_MSG_MAX, DECT_PD_CC,
 					 DECT_TI_RESPONDER, cc->ti_value,
 					 DECT_CC_CONNECT);
+		if (off && act->connect_esc_len)
+			off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
+					      DECT_IE_ESCAPE_TO_PROPRIETARY,
+					      act->connect_esc,
+					      act->connect_esc_len);
 		if (off)
 			off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
 					      DECT_IE_CODEC_LIST, g726_only,
@@ -1330,23 +1330,56 @@ static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 			cc->state = DECT_CC_ST_ACTIVE;
 		}
 	}
-	service_info(cc, &act);
-	if (act.number[0]) {
-		cc->keypad_len = strlen(act.number);
+	service_info(cc, act);
+	if (act->number[0]) {
+		cc->keypad_len = strlen(act->number);
 		if (cc->keypad_len > sizeof(cc->keypad))
 			cc->keypad_len = sizeof(cc->keypad);
-		memcpy(cc->keypad, act.number, cc->keypad_len);
+		memcpy(cc->keypad, act->number, cc->keypad_len);
 		cc->list_number = 1;		/* complete: route it */
 		cc->proceeded = 1;
 		cc->answered = 0;
 		cc->service = 0;
 		cc->service_dialled = 1;
 		cc->state = DECT_CC_ST_PROCEEDING;
-		if (act.wideband && cc->wideband)
+		if (act->wideband && cc->wideband)
 			queue_codec_change(cc);
-	} else if (act.release) {
+	} else if (act->release) {
 		(void)dect_cc_release_reason(cc, 0x00u);
 	}
+}
+
+/* A key in a connected service call; 1 if it was the vendor's module's. */
+static int service_keypad(struct dect_cc *cc, const uint8_t *ies, size_t ies_len)
+{
+	struct dect_iwu_service act;
+	size_t n;
+	const uint8_t *k = dect_nwk_find_ie(ies, ies_len, DECT_IE_MULTI_KEYPAD, &n);
+
+	if (cc->service != 2u || cc->state != DECT_CC_ST_ACTIVE ||
+	    !cc->iwu.vendor_key || !k || n != 1u)
+		return 0;
+	memset(&act, 0, sizeof(act));
+	if (!cc->iwu.vendor_key(cc->iwu.vendor_ctx, cc->iwu.contacts, k[0], &act))
+		return 0;
+	service_act(cc, &act);
+	return 1;
+}
+
+static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
+{
+	struct dect_iwu_service act;
+
+	if (cc->incoming || !cc->iwu.vendor_service ||
+	    (!cc->service && (cc->state != DECT_CC_ST_OVERLAP || cc->keypad_len)))
+		return 0;
+	memset(&act, 0, sizeof(act));
+	if (!cc->iwu.vendor_service(cc->iwu.vendor_ctx, cc->iwu.contacts, esc,
+				    n, &act))
+		return cc->service != 0;
+	if (!cc->service)
+		cc->service = 1;
+	service_act(cc, &act);
 	return 1;
 }
 
@@ -1896,6 +1929,8 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			if (cc->service)
 				cc->overlap_deadline_ms = 0;	/* restart */
 			if (esc && service_call(cc, esc, esc_n))
+				break;
+			if (service_keypad(cc, ies, ies_len))
 				break;
 			if (control_code(cc, ies, ies_len))
 				break;

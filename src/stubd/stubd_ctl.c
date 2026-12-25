@@ -252,8 +252,7 @@ static void ctl_command(struct stubd *s, const char *line, size_t len,
 			return;
 		}
 		reg_window(s, 1, v, now, "the control socket");
-		snprintf(s->reg_profile, sizeof(s->reg_profile), "%s",
-			 pr ? pr : "");
+		reg_profile_pick(s, pr);
 		if (pr)
 			printf("reg: the next handset gets the profile %s\n", pr);
 		ctl_reply(s, m.verb, NULL, "seconds", v);

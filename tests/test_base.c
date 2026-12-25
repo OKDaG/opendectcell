@@ -627,6 +627,40 @@ static void test_vendor_module_follows_the_profile(void)
 		CHECK_EQ(b.main_link.link.mm.locate_escape(&b, 0, tx_msg, 32), module ? 9u : 0u);
 		CHECK_EQ(b.main_link.link.mm.locate_escape(&b, 1, tx_msg, 32), 0u);
 		CHECK_EQ(b.main_link.link.mm.locate_escape(&b, -1, tx_msg, 32), 0u);
+		/* and at the registration: by the profile of its record, held or just deleted, or the one picked for it */
+		{
+			struct dect_mm *mm = &b.main_link.link.mm;
+			const int loaded = b.loaded[b.cur];
+			const uint8_t announce = b.prof[b.cur].vendor_announce, mod = b.prof[b.cur].vendor_module;
+
+			CHECK(mm->access_model != NULL);
+			b.prof[b.cur].vendor_module = DECT_VENDOR_AVM;
+			b.prof[b.cur].vendor_announce = 1;
+			CHECK_EQ(mm->access_model(&b, tx_msg, 8), 3u);
+			CHECK(!memcmp(tx_msg, "\x0b\x74\x01", 3));
+			mm->subscribed = 1;			/* its first location registration, on the same link */
+			CHECK_EQ(mm->locate_escape(&b, -1, tx_msg, 32), 9u);
+			mm->subscribed = 0;
+			CHECK_EQ(mm->locate_escape(&b, -1, tx_msg, 32), 0u);
+			b.loaded[b.cur] = 0;
+			CHECK_EQ(mm->access_model(&b, tx_msg, 8), 3u);
+			mm->peer_model_len = 3;			/* another maker's */
+			memcpy(mm->peer_model, "\x00\x02\x01", 3);
+			CHECK_EQ(mm->access_model(&b, tx_msg, 8), 0u);
+			memcpy(mm->peer_model, "\x0b\x74\x08", 3);
+			CHECK_EQ(mm->access_model(&b, tx_msg, 8), 3u);
+			mm->peer_model_len = 0;
+			b.reg_picked = 1;
+			CHECK_EQ(mm->access_model(&b, tx_msg, 8), 0u);
+			b.prof[b.cur].vendor_announce = 0;
+			b.reg_module = DECT_VENDOR_AVM;
+			CHECK_EQ(mm->access_model(&b, tx_msg, 8), 3u);
+			b.reg_picked = b.reg_module = 0;
+			CHECK_EQ(mm->access_model(&b, tx_msg, 8), 0u);
+			b.loaded[b.cur] = loaded;
+			b.prof[b.cur].vendor_announce = announce;
+			b.prof[b.cur].vendor_module = mod;
+		}
 		dect_link_set_tx_log(&b.main_link.link, tx_keep, NULL);
 		hs_sends(&b, 1, screen, sizeof(screen));
 		CHECK_EQ(next_tx(&b), 0u);
@@ -857,7 +891,7 @@ static void test_door_call_both(void)
 	for (k = 0; k < 2u; k++) {
 		CHECK_EQ(dect_ctl_parse(line[k], strlen(line[k]), &m), 0);
 		CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
-		CHECK(b.calls[k].id && b.calls[k].door && b.calls[k].narrow);
+		CHECK(b.calls[k].id && b.calls[k].door && !b.calls[k].narrow);
 	}
 	CHECK(dect_base_door_call(&b) == &b.calls[0]);
 	b.calls[0].party = DECT_BASE_PARTY_PAGING;		/* as main_ring_swap() leaves them */
@@ -934,6 +968,43 @@ static void test_door_opener(void)
 		dect_base_bridge_tick(&b, t + 7000);
 		CHECK_EQ(cc->state, DECT_CC_ST_RELEASED);
 	}
+}
+
+/* The handset leaves hanging up to the base: its key ends the call from the door. */
+static void test_door_hang_up(void)
+{
+	static const uint8_t alerting[] = { 0x83, 0x01 }, connect[] = { 0x83, 0x07 }, hook[] = { 0x83, 0x7b, 0x2c, 0x01, 0x81 };
+	static const char line[] = "call-in hs=1 number=12 sip=x";
+	struct dect_base b;
+	struct dect_ctl_msg m;
+	struct dect_base_reply r;
+	struct dect_cc *cc = &b.main_link.link.cc;
+
+	dect_base_init(&b);
+	b.ops = &ops;
+	b.n_hs = 1;
+	b.hs[0].slot = 1;
+	b.hs[0].cc_fixed_id_len = 5;
+	b.hs[0].cc_port_id_len = 7;
+	b.loaded[0] = 1;
+	b.cfg.door_number = "12";
+	dect_base_load(&b, 0);
+	b.prof[0].lce_ring_on_link = 1;
+	b.prof[0].vendor_module = DECT_VENDOR_AVM;
+	b.prof[0].vendor_announce = 1;
+	dect_base_conn_up(&b, 1, 0);
+	CHECK_EQ(dect_ctl_parse(line, strlen(line), &m), 0);
+	CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
+	dect_base_ring_tick(&b, 2010);
+	dect_base_ring_tick(&b, 2500);
+	dect_cc_rx(cc, alerting, sizeof(alerting));
+	dect_base_bridge_tick(&b, 2700);
+	dect_cc_rx(cc, connect, sizeof(connect));
+	dect_base_bridge_tick(&b, 2800);
+	CHECK_EQ(cc->state, DECT_CC_ST_ACTIVE);
+	dect_cc_rx(cc, hook, sizeof(hook));
+	dect_base_bridge_tick(&b, 2900);
+	CHECK_EQ(cc->state, DECT_CC_ST_RELEASED);
 }
 
 int main(void)
@@ -2921,5 +2992,6 @@ int main(void)
 	test_door_call();
 	test_door_call_both();
 	test_door_opener();
+	test_door_hang_up();
 	return CHECK_DONE();
 }

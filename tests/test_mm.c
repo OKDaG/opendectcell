@@ -413,6 +413,14 @@ static void test_handset_deregisters_itself(void)
 	}
 }
 
+/* The vendor's introduction, for the handset that registers. */
+static size_t introduce(void *ctx, uint8_t *out, size_t cap)
+{
+	*(unsigned *)ctx += cap >= 3u;
+	memcpy(out, "\x0b\x74\x01", 3);
+	return 3;
+}
+
 /* Full successful key-allocation registration with the correct PIN. */
 static void test_register_ok(void)
 {
@@ -427,8 +435,11 @@ static void test_register_ok(void)
 	struct dect_nwk_hdr h;
 	const uint8_t *ies, *ka_rand;
 	size_t n, ies_len, ka_rand_len;
+	unsigned asked_for = 0;
 
 	dect_mm_init(&mm, &cfg);
+	mm.access_model = introduce;
+	mm.access_model_ctx = &asked_for;
 
 	/* ACCESS-RIGHTS-REQUEST -> KEY-ALLOCATE (carrying RAND_F). */
 	n = pp_access_request(buf, sizeof(buf), 0);
@@ -489,6 +500,14 @@ static void test_register_ok(void)
 	/* ACCESS-RIGHTS-ACCEPT closes the PP-initiated transaction: F=1 [CR A-0022]. */
 	dect_nwk_parse(out, n, &h, &ies, &ies_len);
 	CHECK_EQ(h.ti_flag, DECT_TI_RESPONDER);
+	{
+		/* the vendor's introduction, if the owner has one */
+		size_t ml = 0;
+		const uint8_t *m = dect_nwk_find_ie(ies, ies_len, DECT_IE_MODEL_IDENTIFIER, &ml);
+
+		CHECK_EQ(asked_for, 1u);
+		CHECK(m != NULL && ml == 3 && !memcmp(m, "\x0b\x74\x01", 3));
+	}
 	CHECK_EQ(mm.state, DECT_MM_REGISTERED);
 	CHECK_EQ(mm.stats.accepted, 1);
 	/*

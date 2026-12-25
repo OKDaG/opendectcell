@@ -5,6 +5,7 @@
  * [CR 7490/A-0024] (ours).
  */
 #include "check.h"
+#include "../src/libopendectcell/dect_calls.h"
 #include "../src/libopendectcell/dect_contacts.h"
 #include "../src/libopendectcell/dect_iwu.h"
 #include "../src/libopendectcell/vendor/dect_vendor.h"
@@ -389,6 +390,159 @@ static void test_locate_says_what_it_is(void)
 	CHECK_EQ(dect_vendor_busy(&v), 0);
 }
 
+/* All display data of an action, one after the other; every message is whole and short enough. */
+static size_t screen(const struct dect_iwu_service *act, uint8_t *out, size_t cap)
+{
+	size_t n = 0;
+	unsigned i;
+
+	for (i = 0; i < act->n_info; i++) {
+		if (act->info[i][0] != 0x28)
+			continue;
+		CHECK(act->info[i][1] <= 59u && act->info_len[i] == act->info[i][1] + 2u);
+		CHECK(n + act->info[i][1] <= cap);
+		memcpy(out + n, act->info[i] + 2, act->info[i][1]);
+		n += act->info[i][1];
+	}
+	return n;
+}
+
+static int has(const uint8_t *p, size_t n, const void *what, size_t k)
+{
+	size_t i;
+
+	for (i = 0; i + k <= n; i++)
+		if (!memcmp(p + i, what, k))
+			return 1;
+	return 0;
+}
+
+static int press(struct dect_vendor_hs *v, uint8_t key, struct dect_iwu_service *act)
+{
+	memset(act, 0, sizeof(*act));
+	return avm->service_key(v, NULL, key, act);
+}
+
+/* The lists behind the keys for calls and messages ([CR 7490/A-0030 §2, §3]). */
+static void test_call_lists(void)
+{
+	static const uint8_t all[] = { 0x81, 0x0b, 0x74, 0x01, 0x03, 0x01, 0x01, 0x06, 0x80, 0x01, 0x29 };
+	static const uint8_t inbox[] = { 0x81, 0x0b, 0x74, 0x80, 0x01, 0x03 };
+	static const uint8_t book[] = { 0x81, 0x0b, 0x74, 0x80, 0x01, 0x45 };
+	static const uint8_t menu[] = { 0x81, 0x0b, 0x74, 0x1e, 0x01, 0x07, 0x1a, 0x02, 0x8a, 0xa1 };
+	/* one missed call, today 14:05 */
+	static const uint8_t one[] = "\x92\x02\xff\x02\x90\x12\x06\x1aHeute, 14:05 Uhr\x0c\x92\x02\x00\x0c"
+				     "\x90\x0e\x01\x1b\x0a" "Anna Muster\x0d\x0a\x02"
+				     "\x90\x08\x08\x1aZur\xfc" "ck\x90\x09\x0c\x1a" "Anrufen";
+	static const uint8_t moved[] = "\x92\x02\x00\x08\x92\x02\x01\x0c\x92\x02\xff\x02\x90\x14\x06\x1aGestern, 09:07 Uhr";
+	static struct dect_calls calls;
+	uint8_t line[DECT_CALLS_TERMINALS] = { 0 }, out[600];
+	struct dect_time t = { .year = 26, .month = 12, .day = 25, .hour = 14, .minute = 5 };
+	struct dect_vendor_hs v;
+	struct dect_iwu_service act;
+	size_t n;
+	unsigned i;
+
+	memset(&v, 0, sizeof(v));
+	CHECK_EQ(press(&v, 0x85, &act), 0);		/* no list: not ours */
+	dect_calls_init(&calls);
+	line[2] = 1;
+	v.calls = &calls;
+	v.tid = 2;
+	v.clock = dect_time_seconds(&t) + 60u;
+
+	/* nothing yet */
+	CHECK_EQ(serve(&v, NULL, all, sizeof(all), &act), 1);
+	CHECK(act.connect && act.connect_esc_len == sizeof(menu) && !memcmp(act.connect_esc, menu, sizeof(menu)));
+	n = screen(&act, out, sizeof(out));
+	CHECK(has(out, n, "\x90\x0d\x02Keine Anrufe\x0d\x0a", 17));
+	CHECK(press(&v, 0x85, &act) == 1 && !act.n_info);
+	CHECK(press(&v, 0x80, &act) == 1 && !act.number[0]);
+	CHECK(press(&v, 0x88, &act) == 1 && act.release == 1u);
+	CHECK_EQ(press(&v, 0x88, &act), 0);
+
+	CHECK(dect_calls_add(&calls, DECT_CALLS_MISSED, "0301234567", "Anna Muster", &t, line));
+	v.missed = 1;
+	CHECK_EQ(serve(&v, NULL, all, sizeof(all), &act), 1);
+	n = screen(&act, out, sizeof(out));
+	CHECK(n == sizeof(one) - 1u && !memcmp(out, one, n));
+	CHECK_EQ(dect_calls_missed_unread(&calls, 2, 1), 0u);	/* seen */
+	CHECK_EQ(calls.missed_changed, 1u);
+	CHECK(press(&v, 0x8b, &act) == 1 && !strcmp(act.number, "0301234567"));
+	CHECK(act.wideband && v.speaker == 1u);
+	CHECK_EQ(press(&v, 0x85, &act), 0);		/* a call now */
+
+	/* eleven: the newest first, the marked line moves, then the list does */
+	t.day = 24;
+	t.hour = 9;
+	t.minute = 7;
+	dect_calls_init(&calls);
+	for (i = 0; i < 10u; i++) {
+		char nr[8] = "0300", name[33] = "Ein sehr langer Name, Nummer 0";
+
+		nr[4] = (char)('0' + i);
+		name[29] = nr[4];
+		CHECK(dect_calls_add(&calls, 1u + i % 3u, nr, i % 2u ? name : "", &t, line));
+	}
+	t.day = 25;
+	CHECK(dect_calls_add(&calls, DECT_CALLS_ACCEPTED, "110", "", &t, line));
+	CHECK_EQ(serve(&v, NULL, all, sizeof(all), &act), 1);
+	CHECK(act.n_info < DECT_IWU_SERVICE_INFO);
+	CHECK_EQ(v.rows, 7u);
+	CHECK(press(&v, 0x84, &act) == 1 && !act.n_info);	/* at the top */
+	CHECK_EQ(press(&v, 0x85, &act), 1);
+	n = screen(&act, out, sizeof(out));
+	CHECK(n == sizeof(moved) - 1u && !memcmp(out, moved, n));
+	for (i = 0; i < 5u; i++)
+		CHECK_EQ(press(&v, 0x85, &act), 1);
+	CHECK_EQ(v.top, 1u);
+	CHECK_EQ(press(&v, 0x9c, &act), 1);			/* the eighth */
+	CHECK_EQ(v.top, 2u);
+	n = screen(&act, out, sizeof(out));
+	CHECK(has(out, n, "\x0c\x92\x02\x00\x08", 5) && has(out, n, "\x92\x02\x06\x0c", 4));
+	/* a call comes in above: the marked one stays the one that is dialled */
+	i = v.marked;
+	CHECK(dect_calls_add(&calls, DECT_CALLS_MISSED, "112", "", &t, line));
+	CHECK(press(&v, 0x89, &act) == 1 && act.number[0]);
+	CHECK(!strcmp(act.number, dect_calls_at(&calls, DECT_CALLS_ALL, 2, dect_calls_index(&calls, DECT_CALLS_ALL, 2, i))->number));
+	/* gone meanwhile: from the first again */
+	CHECK_EQ(serve(&v, NULL, all, sizeof(all), &act), 1);
+	dect_calls_clear(&calls, DECT_CALLS_ALL, 2);
+	CHECK(press(&v, 0x80, &act) == 1 && !act.number[0]);
+	CHECK_EQ(press(&v, 0x85, &act), 1);
+	n = screen(&act, out, sizeof(out));
+	CHECK(has(out, n, "Keine Anrufe", 12));
+
+	/* the inbox: straight to the missed calls, or a line for each kind */
+	CHECK(dect_calls_add(&calls, DECT_CALLS_MISSED, "112", "", &t, line));
+	v.missed = 1;
+	v.messages = 0;
+	CHECK_EQ(serve(&v, NULL, inbox, sizeof(inbox), &act), 1);
+	CHECK_EQ(v.screen, DECT_CALLS_MISSED);
+	CHECK(press(&v, 0x88, &act) == 1 && act.release);
+	v.messages = 12;
+	CHECK_EQ(serve(&v, NULL, inbox, sizeof(inbox), &act), 1);
+	n = screen(&act, out, sizeof(out));
+	CHECK(has(out, n, "Eingang", 7) && has(out, n, "Entgangene Rufe (1)", 19) && has(out, n, "Nachrichten (12)", 16));
+	CHECK(press(&v, 0x85, &act) == 1 && act.n_info);
+	CHECK(press(&v, 0x89, &act) == 1 && !act.n_info);		/* messages: nothing to show */
+	CHECK(press(&v, 0x84, &act) == 1 && act.n_info);
+	CHECK_EQ(press(&v, 0x9a, &act), 1);
+	CHECK_EQ(v.screen, DECT_CALLS_MISSED);
+	CHECK(press(&v, 0x88, &act) == 1 && !act.release && act.n_info);	/* one level up */
+	CHECK(press(&v, 0x81, &act) == 1 && act.release);
+	v.missed = v.messages = 0;
+	CHECK_EQ(serve(&v, NULL, inbox, sizeof(inbox), &act), 1);
+	n = screen(&act, out, sizeof(out));
+	CHECK(has(out, n, "Keine neuen Ereignisse", 22));
+	/* the phonebook over it: its keys are the handset's own */
+	CHECK_EQ(serve(&v, NULL, book, sizeof(book), &act), 1);
+	CHECK_EQ(press(&v, 0x85, &act), 0);
+	v.calls = NULL;
+	CHECK_EQ(serve(&v, NULL, all, sizeof(all), &act), 1);
+	CHECK(press(&v, 0x85, &act) == 1 && press(&v, 0x89, &act) == 1);
+}
+
 int main(void)
 {
 	test_registry();
@@ -404,5 +558,6 @@ int main(void)
 	test_contact_fields();
 	test_book_sum();
 	test_phonebook_service();
+	test_call_lists();
 	return CHECK_DONE();
 }

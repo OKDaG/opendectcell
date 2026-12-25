@@ -191,3 +191,17 @@ int dect_time_get(const uint8_t *v, size_t n, struct dect_time *t)
 	t->tz_quarters = (int16_t)((v[7] & 0x80u) ? -(int)q : (int)q);
 	return time_valid(t) ? 0 : -1;
 }
+
+uint32_t dect_time_seconds(const struct dect_time *t)
+{
+	static const uint16_t before[] = { 0, 31, 59, 90, 120, 151, 181, 212,
+					   243, 273, 304, 334 };
+	uint32_t y, days;
+
+	if (t->month < 1u || t->month > 12u)
+		return 0;
+	y = 30u + t->year;			/* from 1970 to 20yy */
+	days = y * 365u + (y + 1u) / 4u + before[t->month - 1u] + t->day - 1u +
+	       (t->year % 4u == 0 && t->month > 2u);
+	return ((days * 24u + t->hour) * 60u + t->minute) * 60u + t->second;
+}

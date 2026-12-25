@@ -160,12 +160,16 @@ struct dect_iwu_line {
 	uint32_t attached;		/* used when !all_handsets */
 };
 
+#define DECT_IWU_SERVICE_INFO	12u	/* fewer than DECT_CC_TXQ */
+
 /* What a service call wants done, in this order. */
 struct dect_iwu_service {
 	uint8_t connect;		/* {CC-CONNECT}, once */
+	uint8_t connect_esc_len;	/* ... with this <<ESCAPE-TO-PROPRIETARY>> */
+	uint8_t connect_esc[12];
 	uint8_t n_info;			/* {CC-INFO}s, each with one whole element */
-	uint8_t info_len[5];
-	uint8_t info[5][64];
+	uint8_t info_len[DECT_IWU_SERVICE_INFO];
+	uint8_t info[DECT_IWU_SERVICE_INFO][64];
 	char    number[33];		/* the call becomes a normal one to this number */
 	uint8_t wideband;		/* ... in G.722, when the link carries it */
 	uint8_t release;		/* {CC-RELEASE}, reason "normal" */
@@ -211,6 +215,9 @@ struct dect_iwu {
 	int (*vendor_service)(void *ctx, const struct dect_contacts *c,
 			      const uint8_t *esc, size_t n,
 			      struct dect_iwu_service *act);
+	/* Optional: a key pressed in a service call that is connected; 1 if it was the vendor's. */
+	int (*vendor_key)(void *ctx, const struct dect_contacts *c, uint8_t key,
+			  struct dect_iwu_service *act);
 	uint16_t session_emc;		/* the EMC in a Contact List session's confirm (table 43), 0: none */
 	/* The call lists (01H-03H), shared likewise; NULL = not offered. */
 	struct dect_calls *calls;

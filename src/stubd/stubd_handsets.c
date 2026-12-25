@@ -240,7 +240,7 @@ void reg_window(struct stubd *s, int open, unsigned secs,
 		       uint64_t now, const char *why)
 {
 	if (!open)
-		s->reg_profile[0] = '\0';	/* the choice was for this window */
+		reg_profile_pick(s, NULL);	/* the choice was for this window */
 	dect_base_reg_window(&s->base, open, secs, now, why);
 	fflush(stdout);
 }
@@ -258,7 +258,7 @@ void reg_window_tick(struct stubd *s, uint64_t now)
 		return;
 	if (want_register) {
 		want_register = 0;
-		s->reg_profile[0] = '\0';	/* a window without a pick */
+		reg_profile_pick(s, NULL);	/* a window without a pick */
 		reg_window(s, 1, s->audio.reg_signal_s, now, "SIGUSR1");
 	}
 	if (s->base.reg_open && s->base.reg_open_until && now >= s->base.reg_open_until)
@@ -547,6 +547,64 @@ void name_save(const struct stubd *s, unsigned i)
 }
 
 /*
+ * The profile with this id, resolved into *hp: the device file and its
+ * manufacturer file from the profile directory. Returns the manufacturer
+ * file's id, "" if only one file applies, NULL if there is no such profile:
+ * *hp is unchanged then. `who` is for the log.
+ */
+static const char *profile_by_id(const struct stubd *s, const char *who,
+				 const char *id, const char *fw,
+				 struct dect_hs_profile *hp)
+{
+	static struct dect_profile dev, mfr;
+	const char *dir = s->audio.profile_dir ? s->audio.profile_dir
+					       : PROFILE_DIR_DEFAULT;
+	const struct dect_profile *m = NULL, *d = NULL;
+	char path[320];
+
+	snprintf(path, sizeof(path), "%s/%s.profile", dir, id);
+	if (profile_load(path, &dev) || strcmp(dev.id, id)) {
+		printf("profile: %s: %s unusable -- standard defaults\n",
+		       who, path);
+		return NULL;
+	}
+	if (dev.kind == DECT_PROFILE_DEVICE) {
+		d = &dev;
+		snprintf(path, sizeof(path), "%s/%s.profile", dir, dev.extends);
+		if (profile_load(path, &mfr) ||
+		    mfr.kind != DECT_PROFILE_MANUFACTURER ||
+		    strcmp(mfr.id, dev.extends))
+			printf("profile: %s: manufacturer file %s unusable -- "
+			       "the device layer alone\n", who, path);
+		else
+			m = &mfr;
+	} else {
+		m = &dev;			/* a manufacturer file chosen */
+	}
+	dect_profile_resolve(m, d, fw, hp);
+	return d && m ? m->id : "";
+}
+
+/*
+ * The profile picked for the handset that registers in the window now open,
+ * NULL or "": none. The base has to know before the handset has its record:
+ * the registration itself may carry a vendor's introduction.
+ */
+void reg_profile_pick(struct stubd *s, const char *id)
+{
+	struct dect_hs_profile hp;
+
+	snprintf(s->reg_profile, sizeof(s->reg_profile), "%s", id ? id : "");
+	s->base.reg_picked = s->reg_profile[0] != '\0';
+	s->base.reg_module = 0;
+	dect_profile_defaults(&hp);
+	if (s->base.reg_picked &&
+	    profile_by_id(s, "registration", s->reg_profile, "", &hp) &&
+	    hp.vendor_announce)
+		s->base.reg_module = hp.vendor_module;
+}
+
+/*
  * Handset i's profile: <path>.profile names the model's id (and on a
  * second line its firmware version); the device file and its manufacturer
  * file come from the profile directory. Resolved into base.prof[i] and
@@ -556,11 +614,8 @@ void name_save(const struct stubd *s, unsigned i)
  */
 static void profile_resolve_choice(struct stubd *s, unsigned i)
 {
-	static struct dect_profile dev, mfr;
-	const char *dir = s->audio.profile_dir ? s->audio.profile_dir
-					       : PROFILE_DIR_DEFAULT;
 	char path[320], line[64], desc[1024];
-	const struct dect_profile *m = NULL, *d = NULL;
+	const char *via;
 	struct dect_hs_profile *hp = &s->base.prof[i], def;
 	FILE *f;
 
@@ -584,31 +639,14 @@ static void profile_resolve_choice(struct stubd *s, unsigned i)
 	fclose(f);
 	if (!s->hs[i].prof_id[0])
 		return;
-	snprintf(path, sizeof(path), "%s/%s.profile", dir, s->hs[i].prof_id);
-	if (profile_load(path, &dev) || strcmp(dev.id, s->hs[i].prof_id)) {
-		printf("profile: %s: %s unusable -- standard defaults\n",
-		       s->hs[i].path, path);
+	via = profile_by_id(s, s->hs[i].path, s->hs[i].prof_id,
+			    s->hs[i].prof_fw, hp);
+	if (!via)
 		return;
-	}
-	if (dev.kind == DECT_PROFILE_DEVICE) {
-		d = &dev;
-		snprintf(path, sizeof(path), "%s/%s.profile", dir, dev.extends);
-		if (profile_load(path, &mfr) ||
-		    mfr.kind != DECT_PROFILE_MANUFACTURER ||
-		    strcmp(mfr.id, dev.extends))
-			printf("profile: %s: manufacturer file %s unusable -- "
-			       "the device layer alone\n", s->hs[i].path,
-			       path);
-		else
-			m = &mfr;
-	} else {
-		m = &dev;			/* a manufacturer file chosen */
-	}
-	dect_profile_resolve(m, d, s->hs[i].prof_fw, hp);
 	if (dect_profile_describe(hp, desc, sizeof(desc)))
 		printf("profile: DECT %u = %s%s%s%s%s: %s\n", hs_slot(s, i),
-		       s->hs[i].prof_id, d && m ? " (via " : "",
-		       d && m ? m->id : "", d && m ? ")" : "",
+		       s->hs[i].prof_id, *via ? " (via " : "", via,
+		       *via ? ")" : "",
 		       s->hs[i].prof_fw[0] ? ", firmware given" : "", desc);
 	else
 		printf("profile: DECT %u = %s: the standard defaults\n",

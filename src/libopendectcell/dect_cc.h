@@ -546,16 +546,16 @@ int dect_cc_setup_id(struct dect_cc *cc, const uint8_t *port_id,
 
 /*
  * The same for a vendor's service call from our side: call class "service",
- * the <<SIGNAL>>, one codec, G.722 or G.726, and the vendor's escape, no caller
- * identity (its host draws that). From there on an incoming call; from
- * G.726, G.722 comes with dect_cc_change_codec(), or by itself once it is
- * answered. Page for G.726 with a full slot: observed on a FRITZ!Fon C6, a change on a link that has
- * the long slot already is accepted and never completed.
+ * the <<SIGNAL>>, the codecs and the vendor's escape, no caller identity (its
+ * host draws that). From there on an incoming call. basic_service says what a
+ * FRITZ!Fon C6 takes, whatever the codecs are ([CR 7490/A-0031 §A.2]): x8H
+ * G.722, listed with G.726, page for a long slot; x0H G.726, a full slot, and
+ * G.722 comes with dect_cc_change_codec(), or by itself once it is answered.
  */
 int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 			  size_t port_id_len, const uint8_t *fixed_id,
-			  size_t fixed_id_len, uint8_t signal, int wideband,
-			  const uint8_t *esc, size_t esc_len);
+			  size_t fixed_id_len, uint8_t basic_service,
+			  uint8_t signal, const uint8_t *esc, size_t esc_len);
 
 /*
  * Choose the <<SIGNAL>> IE of the next FP-originated SETUP. `value` is the

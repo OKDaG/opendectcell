@@ -80,6 +80,9 @@ struct dect_time {
 	uint8_t tz_valid;	/* 0 => send the null value */
 };
 
+/* Seconds from 1970 on the same clock (the zone does not count), for 20yy; 0: no such month. */
+uint32_t dect_time_seconds(const struct dect_time *t);
+
 /*
  * Read a received <<TIME-DATE>> value (without tag and length): the 8-octet
  * time-and-date form we send ourselves. 0 and *t filled if it is one and in

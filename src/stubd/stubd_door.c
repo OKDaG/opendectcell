@@ -17,6 +17,13 @@
 #ifdef DECT_WITH_VENDOR_AVM
 
 #define DOOR_FLAGS	0x4Fu	/* 0x0230: channel 15, coded (long slot) */
+/*
+ * Its last octet: what the data are, 2 for pictures. With 1 to 3 the chip
+ * tells the handset over the air to take the lane as data, with 0 it does not,
+ * and the handset takes it for speech. The speech bind's 0 switches back
+ * ([CR 7490/A-0031 §A.3]).
+ */
+#define DOOR_DATA	2u
 #define DOOR_CONFIRM_MS	500u	/* as audio_connect_fallback() */
 #define DOOR_CIPHER_MS	2000u	/* ... for the link to be ciphered */
 #define DOOR_SETTLE_MS	1500u	/* ... for the handset's own change */
@@ -59,7 +66,7 @@ static void door_get(struct stubd *s, uint64_t now)
 		for (fd = 3; fd < 256; fd++)
 			(void)close(fd);
 		/* the radio's blocks come first */
-		(void)setpriority(PRIO_PROCESS, 0, 5);
+		(void)setpriority(PRIO_PROCESS, 0, 19);
 		execl(s->audio.door_get, s->audio.door_get, s->audio.door_pic,
 		      (char *)NULL);
 		_exit(127);
@@ -155,7 +162,7 @@ static void door_start(struct stubd *s, uint64_t now, const char *why)
 	o->locked = 0;
 	o->rx_prev = 0xFFFFFFFFu;
 	o->cur[0] = o->cur[1] = DECT_AVM_DATA_IDLE;
-	o->words = o->live = o->idle = o->n_seen = 0;
+	o->words = o->live = 0;
 	o->st = DOOR_UP;
 	printf("door: data channel on (%s), picture %u, %zu octets\n",
 	       why, o->id, o->len);
@@ -204,12 +211,8 @@ void door_frame(struct stubd *s, uint8_t *out, const uint8_t *in)
 			o->locked = 1;
 			o->phase = 0;
 		}
-		if (v == 0x7E7Eu)
-			o->idle++;
-		else if (lane_word_live(v))
+		if (lane_word_live(v))
 			o->live++;
-		if (v != o->rx_prev && o->n_seen < 48u)
-			o->seen[o->n_seen++] = (uint16_t)v;
 		o->rx_prev = v;
 		if (o->phase)
 			dect_avm_data_rx(&o->data, in, 2, o->now);
@@ -233,18 +236,13 @@ out:
 static void door_report(const struct door *o)
 {
 	const struct dect_avm_data *d = &o->data;
-	unsigned k;
 
 	printf("door: picture %u %s%s%s: %u words out, %u live words in, phase %s, "
-	       "%u frames in, %u bad, %u repeats, its space %u, %u pictures left\n",
+	       "%u frames in, %u bad, %u repeats, its space %u, %u pictures left, result %02x\n",
 	       o->id, d->state == DECT_AVM_DATA_DONE ? "is on the handset" : "failed",
 	       d->why ? ", " : "", d->why ? d->why : "", o->words, o->live,
 	       o->locked ? "locked" : "not locked", d->rx_frames, d->rx_bad,
-	       d->again, (unsigned)d->space, d->n_ids);
-	printf("door: received %u idle frames; the first pairs that changed:", o->idle);
-	for (k = 0; k < o->n_seen; k++)
-		printf(" %02x%02x", o->seen[k] & 0xFFu, o->seen[k] >> 8);
-	printf("\n");
+	       d->again, (unsigned)d->space, d->n_ids, d->result);
 	fflush(stdout);
 }
 
@@ -286,9 +284,9 @@ void door_tick(struct stubd *s, uint64_t now)
 		return;
 	case DOOR_CODEC:
 		/*
-		 * The channel needs G.722 in force, and the vendor's host
-		 * changes to it first when it is not [CR 7490/A-0029 §1.1]. The
-		 * C6 does not say in its {CC-ALERTING} what it has.
+		 * The channel needs the long slot, so G.722 in force. A door
+		 * call rings with it; one that does not changes first
+		 * [CR 7490/A-0029 §1.1].
 		 */
 		if (!o->asked) {
 			if (!s->base.main_link.link.mm.cipher_on &&
@@ -313,9 +311,9 @@ void door_tick(struct stubd *s, uint64_t now)
 bind:
 		o->st = DOOR_BINDING;
 		o->at = now;
-		chip_assign(s, o->handle, DOOR_FLAGS, s->audio.mask, 0, 0);
-		printf("door: data channel: 0x0230 {%02x %04x 00 00}\n",
-		       DOOR_FLAGS, s->audio.mask);
+		chip_assign(s, o->handle, DOOR_FLAGS, s->audio.mask, 0, DOOR_DATA);
+		printf("door: data channel: 0x0230 {%02x %04x 00 %02x}\n",
+		       DOOR_FLAGS, s->audio.mask, DOOR_DATA);
 		return;
 	case DOOR_BINDING:
 		if (now - o->at >= DOOR_CONFIRM_MS)
@@ -330,6 +328,7 @@ bind:
 			door_start(s, now, "no word of the handset's change");
 		return;
 	case DOOR_UP:
+		o->id = o->data.pic.id;		/* the handset may have had that number */
 		if (o->data.state != DECT_AVM_DATA_DONE &&
 		    o->data.state != DECT_AVM_DATA_FAILED)
 			return;

@@ -308,9 +308,6 @@ struct door {
 	int      locked;
 	uint32_t rx_prev;
 	unsigned words, live;		/* for the log */
-	unsigned idle;			/* ... received pairs of flags */
-	uint16_t seen[48];		/* ... the first pairs that changed */
-	unsigned n_seen;
 };
 #endif
 
@@ -1532,6 +1529,7 @@ void contacts_init(struct stubd *s);
 void name_load(struct stubd *s, unsigned i);
 void name_save(const struct stubd *s, unsigned i);
 void reg_profile_apply(struct stubd *s);
+void reg_profile_pick(struct stubd *s, const char *id);
 int reg_profile_ok(const struct stubd *s, const char *id);
 void profiles_resolve_all(struct stubd *s, const char *why);
 void missed_changed_tick(struct stubd *s);

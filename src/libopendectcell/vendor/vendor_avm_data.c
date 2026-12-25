@@ -27,10 +27,12 @@
 #define PIC_HEAD	20u
 #define PIC_TEXT	2u		/* source and a second text, both empty */
 
-#define SYNC_AGAIN_MS	250u
+#define SYNC_AGAIN_MS	150u	/* ours; the handset's switch to data takes its time */
+#define SYNC_TRIES	40u
 #define AGAIN_MS	500u
 #define TRIES		7u
 #define COMMAND_MS	30000u
+#define KEEP		2u		/* earlier pictures that stay on the handset */
 
 static const uint8_t sync_octets[4] = { 0x8A, 0xE9, 0xAA, 0x55 };
 
@@ -186,16 +188,20 @@ static void make_room(struct dect_avm_data *d, uint64_t now)
 	size_t need = PIC_HEAD + PIC_TEXT + d->pic.len;
 	unsigned k;
 
-	for (k = 0; k < d->n_ids && d->ids[k] != d->pic.id; k++)
-		;
-	if (k == d->n_ids && d->space < need && d->n_ids)
-		k = 0;
-	if (k < d->n_ids) {
-		uint16_t id = d->ids[k];
+	/*
+	 * A number it has already is refused, also right after it was deleted
+	 * (observed on a FRITZ!Fon C6, 2026-12-25): take the next free one.
+	 */
+	for (k = 0; k < d->n_ids; k++)
+		if (d->ids[k] == d->pic.id) {
+			d->pic.id = d->pic.id >= 0x7FFEu ? 1u : (uint16_t)(d->pic.id + 1u);
+			k = (unsigned)-1;	/* from the first again */
+		}
+	if (d->n_ids && (d->space < need || d->n_ids > KEEP)) {
+		uint16_t id = d->ids[0];
 
 		d->n_ids--;
-		memmove(d->ids + k, d->ids + k + 1,
-			(d->n_ids - k) * sizeof(d->ids[0]));
+		memmove(d->ids, d->ids + 1, d->n_ids * sizeof(d->ids[0]));
 		command(d, DECT_AVM_DATA_DELETE, CMD_DELETE, id, 0, now);
 		return;
 	}
@@ -258,6 +264,7 @@ static void answer(struct dect_avm_data *d, unsigned cmd, const uint8_t *p,
 	case CMD_STATUS:
 		if (n < 5u || get16(p) != d->cmd)
 			return;
+		d->result = p[4];
 		if (d->state == DECT_AVM_DATA_DELETE) {
 			if ((p[4] & 0x0Fu) > 1u)
 				fail(d, "it does not delete a picture");
@@ -370,7 +377,8 @@ static void next_out(struct dect_avm_data *d, uint64_t now)
 
 		if (now - d->sent_ms < wait)
 			return;
-		if (d->tries >= TRIES) {
+		if (d->tries >= (d->state == DECT_AVM_DATA_SYNC ? SYNC_TRIES
+								: TRIES)) {
 			fail(d, d->state == DECT_AVM_DATA_SYNC ?
 				"no answer at all" : "a frame not acknowledged");
 			return;

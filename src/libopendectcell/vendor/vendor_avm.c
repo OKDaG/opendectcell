@@ -21,6 +21,7 @@
 
 #include <string.h>
 
+#include "../dect_calls.h"
 #include "../dect_contacts.h"
 #include "../dect_iwu.h"
 #include "../dect_nwk.h"
@@ -37,7 +38,7 @@
 #define AVM_TAG_DIALLING	0x8Fu
 #define AVM_TAG_EVENT		0x94u
 /* in a service call, {CC-SETUP} and {CC-INFO} */
-#define AVM_TAG_KEYS		0x1Au	/* base: keys the handset handles itself */
+#define AVM_TAG_KEYS		0x1Au	/* base: keys the handset leaves to it */
 #define AVM_TAG_KEYS_WANTED	0x1Bu	/* base: keys it wants to hear of */
 #define AVM_TAG_MODE		0x1Eu	/* base: 2 leaves the menu, 6 a call */
 #define AVM_TAG_DISPLAY		0x23u	/* base: 1 for the door call, no more is known */
@@ -355,6 +356,15 @@ static size_t avm_announce(uint8_t *out, size_t cap)
 }
 
 /*
+ * In the vendor's {ACCESS-RIGHTS-ACCEPT} ([CR 7490/A-0022 §3.1]). A FRITZ!Fon
+ * C6 keeps for good whether it was there: without it, it ends a call from the
+ * door after 5 s with "Funktion benoetigt aktuelle FRITZ!Box", and the keys
+ * for messages and calls send nothing ([CR 7490/A-0031 §A.1]). Only a new
+ * registration changes that.
+ */
+static const uint8_t avm_model[] = { 0x0B, 0x74, 0x01 };
+
+/*
  * Command 0x80 with the session identifier: a FRITZ!Fon C6 sends it after it
  * has read the names, and without an answer ends the session after 3 s and
  * starts over. Observed: it shows what follows the session identifier in our
@@ -565,8 +575,8 @@ static void show_picture(struct dect_iwu_service *act, uint8_t id)
  * From the phonebook to the call ([CR 7490/A-0027 §1.1]): clear the display,
  * leave the menu, give the handset all its keys back, then whom we call.
  */
-static void show_dialling(struct dect_iwu_service *act,
-			  const struct dect_contact *e, const char *number)
+static void show_dialling(struct dect_iwu_service *act, const char *name,
+			  const char *number)
 {
 	static const uint8_t clear = 0x0C, menu_left = 2u;
 	static const uint8_t keys[] = {
@@ -575,14 +585,12 @@ static void show_dialling(struct dect_iwu_service *act,
 		'*', '#'
 	};
 	uint8_t text[62] = { 0x0C, 0x0A, 0x0A, 0x0A };
-	char name[AVM_FULL_NAME];
 	size_t n = 4, k = strlen(number);
 
 	show(act, &clear, 1);
 	say(act, AVM_TAG_MODE, &menu_left, 1);
 	say_more(act, AVM_TAG_KEYS, keys, sizeof(keys));
 	show_picture(act, 0xFB);
-	(void)full_name(e, name);
 	n += latin1(text + n, 24, name);
 	text[n++] = 0x0A;
 	if (k > sizeof(text) - n)
@@ -614,6 +622,332 @@ static void show_answered(struct dect_iwu_service *act, int speaker)
 }
 
 /*
+ * The lists behind the keys for messages and calls. The handset asks with a
+ * screen's number, the base draws every line itself in <<MULTI-DISPLAY>> and
+ * is told each key ([CR 7490/A-0030 §1.2, §3], [CR 7490/A-0031 §A.4]). Ours
+ * differs from the vendor's: no lines between the days, no options; the right
+ * key calls.
+ */
+#define AVM_INBOX	0x80u		/* dect_vendor_hs.screen, beside DECT_CALLS_* */
+#define AVM_ROWS	7u		/* it reports 9 lines; the title and the keys take two (assumed) */
+#define AVM_SHOWN_MAX	59u		/* octets of display data in a message */
+#define AVM_ROW_TEXT	28u
+
+static const uint8_t avm_lists[][2] = {
+	{ 0x02, DECT_CALLS_ALL },	/* the vendor's choice of lists */
+	{ 0x03, AVM_INBOX },
+	{ 0x29, DECT_CALLS_ALL },
+	{ 0x2D, DECT_CALLS_MISSED },
+	{ 0x3B, DECT_CALLS_MISSED },	/* and messages, which we do not have */
+};
+
+/* Display data, in the last message if there is room, else in a new one. */
+static void draw(struct dect_iwu_service *act, const uint8_t *d, size_t n)
+{
+	uint8_t *p = act->n_info ? act->info[act->n_info - 1u] : NULL;
+
+	if (p && p[0] == DECT_IE_MULTI_DISPLAY && p[1] + n <= AVM_SHOWN_MAX) {
+		memcpy(p + 2u + p[1], d, n);
+		p[1] = (uint8_t)(p[1] + n);
+		act->info_len[act->n_info - 1u] = (uint8_t)(2u + p[1]);
+	} else if (act->n_info < DECT_IWU_SERVICE_INFO) {
+		show(act, d, (uint8_t)n);
+	}
+}
+
+static void draw_byte(struct dect_iwu_service *act, uint8_t c)
+{
+	draw(act, &c, 1);
+}
+
+static void draw_title(struct dect_iwu_service *act, const char *s)
+{
+	uint8_t d[8 + AVM_ROW_TEXT] = { 0x92, 0x02, 0xFF, 0x02, 0x90, 0, 0x06, 0x1A };
+	size_t n = latin1(d + 8, AVM_ROW_TEXT, s);
+
+	d[5] = (uint8_t)(2u + n);
+	draw(act, d, 8u + n);
+}
+
+static void draw_attr(struct dect_iwu_service *act, unsigned row, int marked)
+{
+	const uint8_t d[] = { 0x92, 0x02, (uint8_t)row, marked ? 0x0Cu : 0x08u };
+
+	draw(act, d, sizeof(d));
+}
+
+/* A line; symbol 0: none, and centred. */
+static void draw_row(struct dect_iwu_service *act, uint8_t symbol, const char *s)
+{
+	uint8_t d[5 + AVM_ROW_TEXT + 2] = { 0x90, 0, symbol ? 0x01u : 0x02u };
+	size_t n = 3;
+
+	if (symbol) {
+		d[n++] = 0x1B;
+		d[n++] = symbol;
+	}
+	n += latin1(d + n, AVM_ROW_TEXT, s);
+	d[1] = (uint8_t)(n - 2u);
+	d[n++] = 0x0D;
+	d[n++] = 0x0A;
+	draw(act, d, n);
+}
+
+/* The cursor on the marked line, and the keys' labels. */
+static void draw_end(struct dect_iwu_service *act, unsigned row, const char *right)
+{
+	static const uint8_t back[] = { 0x90, 0x08, 0x08, 0x1A, 'Z', 'u', 'r', 0xFC, 'c', 'k' };
+	uint8_t d[sizeof(back) + 4 + 16];
+	size_t n = latin1(d + sizeof(back) + 4, 16, right);
+
+	draw_byte(act, 0x02);
+	while (row--)
+		draw_byte(act, 0x0A);
+	memcpy(d, back, sizeof(back));
+	d[sizeof(back)] = 0x90;
+	d[sizeof(back) + 1] = (uint8_t)(2u + n);
+	d[sizeof(back) + 2] = 0x0C;
+	d[sizeof(back) + 3] = 0x1A;
+	show(act, d, (uint8_t)(sizeof(back) + 4u + n));	/* both in one piece */
+}
+
+static char *two(char *p, unsigned v)
+{
+	*p++ = (char)('0' + v / 10u % 10u);
+	*p++ = (char)('0' + v % 10u);
+	return p;
+}
+
+/* "Heute, 14:05 Uhr", "Gestern, ...", "24.12., ...". */
+static void call_time(const struct dect_vendor_hs *v, const struct dect_time *t, char out[32])
+{
+	uint32_t day = dect_time_seconds(t) / 86400u, today = v->clock / 86400u;
+	char *p = out;
+
+	if (today && day == today) {
+		p = strcpy(out, "Heute") + 5;
+	} else if (today && day + 1u == today) {
+		p = strcpy(out, "Gestern") + 7;
+	} else {
+		p = two(p, t->day);
+		*p++ = '.';
+		p = two(p, t->month);
+		*p++ = '.';
+	}
+	*p++ = ',';
+	*p++ = ' ';
+	p = two(p, t->hour);
+	*p++ = ':';
+	p = two(p, t->minute);
+	strcpy(p, " Uhr");
+}
+
+/* The handset's idx-th entry of the list on its screen. */
+static struct dect_call *shown_call(const struct dect_vendor_hs *v, unsigned idx)
+{
+	return v->calls ? dect_calls_at(v->calls, v->screen, v->tid, idx) : NULL;
+}
+
+/* The marked entry counts as read, as with the vendor's host. */
+static void mark_call(struct dect_vendor_hs *v, struct dect_call *e)
+{
+	v->marked = e->id;
+	if (e->unread) {
+		e->unread = 0;
+		v->calls->missed_changed = 1;
+	}
+}
+
+/* The whole list, with entry idx marked. */
+static void draw_calls(struct dect_vendor_hs *v, struct dect_iwu_service *act, unsigned idx)
+{
+	struct dect_call *e;
+	char text[32];
+	unsigned n = v->calls ? dect_calls_count(v->calls, v->screen, v->tid) : 0, k;
+
+	if (idx > n)
+		idx = n;
+	v->marked = 0;
+	v->rows = 0;
+	e = idx ? shown_call(v, idx) : NULL;
+	if (!e) {
+		draw_title(act, v->screen == DECT_CALLS_MISSED ? "Entgangene Rufe" : "Anrufe");
+		draw_byte(act, 0x0C);
+		draw_row(act, 0, "Keine Anrufe");
+		draw_end(act, 0, "");
+		return;
+	}
+	if (idx < v->top)
+		v->top = (uint8_t)idx;
+	if (idx >= v->top + AVM_ROWS)
+		v->top = (uint8_t)(idx - AVM_ROWS + 1u);
+	if (!v->top)
+		v->top = 1;
+	mark_call(v, e);
+	call_time(v, &e->when, text);
+	draw_title(act, text);
+	draw_byte(act, 0x0C);
+	v->rows = (uint8_t)(n - v->top + 1u < AVM_ROWS ? n - v->top + 1u : AVM_ROWS);
+	for (k = 0; k < v->rows; k++)
+		draw_attr(act, k, v->top + k == idx);
+	for (k = 0; k < v->rows; k++) {
+		unsigned type;
+
+		e = shown_call(v, v->top + k);
+		if (!e)
+			break;
+		type = dect_calls_type(v->calls, e);
+		draw_row(act, type == DECT_CALLS_MISSED ? 0x0Au :
+			      type == DECT_CALLS_OUTGOING ? 0x09u : 0x08u,
+			 e->name[0] ? e->name : e->number[0] ? e->number : "Unbekannt");
+	}
+	draw_end(act, idx - v->top, "Anrufen");
+}
+
+/* What is new, by kind; 0 kinds: a word about it. */
+static void draw_inbox(struct dect_vendor_hs *v, struct dect_iwu_service *act)
+{
+	const struct { const char *what; unsigned n; } kind[] = {
+		{ "Entgangene Rufe (", v->missed }, { "Nachrichten (", v->messages },
+	};
+	unsigned k, row = 0;
+
+	v->screen = AVM_INBOX;
+	v->rows = (uint8_t)(!!v->missed + !!v->messages);
+	if (v->marked >= v->rows)
+		v->marked = 0;
+	draw_title(act, "Eingang");
+	draw_byte(act, 0x0C);
+	for (k = 0; k < v->rows; k++)
+		draw_attr(act, k, k == v->marked);
+	for (k = 0; k < 2u; k++) {
+		char text[32], *p;
+
+		if (!kind[k].n)
+			continue;
+		p = strcpy(text, kind[k].what) + strlen(kind[k].what);
+		if (kind[k].n >= 10u)
+			p = two(p, kind[k].n > 99u ? 99u : kind[k].n);
+		else
+			*p++ = (char)('0' + kind[k].n);
+		strcpy(p, ")");
+		draw_row(act, k ? 0x17u : 0x0Au, text);
+		row++;
+	}
+	if (!row)
+		draw_row(act, 0, "Keine neuen Ereignisse");
+	draw_end(act, v->marked, row ? "OK" : "");
+}
+
+static void list_open(struct dect_vendor_hs *v, struct dect_iwu_service *act, uint8_t list)
+{
+	/* the menu's mode; the keys it leaves to us as in the vendor's {CC-CONNECT} */
+	static const uint8_t menu[] = { 0x81, 0x0B, 0x74, AVM_TAG_MODE, 0x01, 0x07,
+					AVM_TAG_KEYS, 0x02, 0x8A, 0xA1 };
+
+	act->connect = 1;
+	memcpy(act->connect_esc, menu, sizeof(menu));
+	act->connect_esc_len = sizeof(menu);
+	v->top = 1;
+	v->marked = 0;
+	v->from_inbox = 0;
+	v->speaker = 0;
+	if (list == AVM_INBOX && (!v->missed || v->messages)) {
+		draw_inbox(v, act);
+		return;
+	}
+	/* only one kind of news: straight to it */
+	v->screen = list == AVM_INBOX ? DECT_CALLS_MISSED : list;
+	draw_calls(v, act, 1);
+}
+
+/* A key while one of the lists is on the display. */
+static int avm_service_key(void *ctx, const struct dect_contacts *c, uint8_t key,
+			   struct dect_iwu_service *act)
+{
+	struct dect_vendor_hs *v = ctx;
+	struct dect_call *e = NULL;
+	unsigned idx = 0, to;
+	int inbox = v->screen == AVM_INBOX, down;
+	char text[32];
+
+	(void)c;
+	if (!v->screen)
+		return 0;
+	if (!inbox && v->calls && v->marked) {
+		/* a new call may have come in on top of it */
+		idx = dect_calls_index(v->calls, v->screen, v->tid, v->marked);
+		e = idx ? shown_call(v, idx) : NULL;
+	}
+	switch (key) {
+	case 0x84: case 0x9B: case 0x85: case 0x9C:	/* up, down; held */
+		down = key == 0x85u || key == 0x9Cu;
+		if (inbox) {
+			if (v->rows < 2u || down == (v->marked != 0))
+				return 1;
+			v->marked = (uint16_t)down;
+			draw_inbox(v, act);
+			return 1;
+		}
+		if (!v->marked)
+			return 1;
+		if (!e) {				/* it is gone */
+			draw_calls(v, act, 1);
+			return 1;
+		}
+		to = down ? idx + 1u : idx - 1u;
+		if (!to || to > dect_calls_count(v->calls, v->screen, v->tid))
+			return 1;
+		if (to < v->top || to >= (unsigned)v->top + v->rows || idx < v->top ||
+		    idx >= (unsigned)v->top + v->rows) {
+			draw_calls(v, act, to);
+			return 1;
+		}
+		e = shown_call(v, to);
+		if (!e)
+			return 1;
+		mark_call(v, e);
+		draw_attr(act, idx - v->top, 0);
+		draw_attr(act, to - v->top, 1);
+		call_time(v, &e->when, text);
+		draw_title(act, text);
+		return 1;
+	case 0x88:					/* "Zurück" */
+		if (v->from_inbox) {
+			v->from_inbox = 0;
+			v->marked = 0;
+			draw_inbox(v, act);
+			return 1;
+		}
+		/* fall through */
+	case 0x81:					/* on-hook */
+		v->screen = 0;
+		act->release = 1;
+		return 1;
+	case 0x89: case 0x9A: case AVM_KEY_CALL: case AVM_KEY_SPEAKER:
+		if (inbox) {
+			if (v->marked || !v->missed || key == AVM_KEY_CALL || key == AVM_KEY_SPEAKER)
+				return 1;
+			v->from_inbox = 1;
+			v->screen = DECT_CALLS_MISSED;
+			v->top = 1;
+			draw_calls(v, act, 1);
+			return 1;
+		}
+		if (!e || !e->number[0])
+			return 1;
+		strcpy(act->number, e->number);
+		act->wideband = 1;		/* as from its phonebook, see avm_service() */
+		v->speaker = key == AVM_KEY_SPEAKER;
+		v->screen = 0;
+		show_dialling(act, e->name[0] ? e->name : "", e->number);
+		return 1;
+	default:
+		return 1;
+	}
+}
+
+/*
  * The phonebook's service call ([CR 7490/A-0025 §1-3]). The handset draws its
  * own copy; it says so (0x45), is connected, and names the entry and the key
  * (0x3F, 0x46). Served: dialling. Every other key leads back to its phonebook.
@@ -627,6 +961,7 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 	const uint8_t *p, *sel = NULL;
 	const struct dect_contact *e = NULL;
 	const char *d;
+	char name[AVM_FULL_NAME];
 	size_t sel_n = 0;
 	unsigned i;
 	int served = 0;
@@ -648,9 +983,14 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 		if (p[2] == AVM_SCREEN_BOOK_CALL || p[2] == AVM_SCREEN_BOOK ||
 		    p[2] == AVM_SCREEN_KEY)
 			served = p[2];
+		for (i = 0; i < sizeof(avm_lists) / sizeof(avm_lists[0]); i++)
+			if (p[2] == avm_lists[i][0]) {
+				list_open(v, act, avm_lists[i][1]);
+				return 1;
+			}
 	}
 	if (served)
-		v->speaker = 0;
+		v->speaker = v->screen = 0;
 	if (served == AVM_SCREEN_BOOK)
 		act->connect = 1;
 	if (served != AVM_SCREEN_KEY)
@@ -685,7 +1025,8 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 			 */
 			act->wideband = 1;
 			v->speaker = sel[4] == AVM_KEY_SPEAKER;
-			show_dialling(act, e, d);
+			(void)full_name(e, name);
+			show_dialling(act, name, d);
 			return 1;
 		}
 	}
@@ -721,6 +1062,7 @@ static size_t door_text(uint8_t *d, uint8_t place, const char *s)
 static unsigned avm_door_key(uint8_t key)
 {
 	return key == 0x89u ? DECT_VENDOR_DOOR_OPEN :
+	       key == 0x81u ? DECT_VENDOR_DOOR_END :
 	       key == 0x88u || key == AVM_KEY_SPEAKER ? DECT_VENDOR_DOOR_SPEAKER : 0;
 }
 
@@ -731,7 +1073,8 @@ static void avm_door(unsigned stage, const char *name, uint16_t id, int opener,
 			     clear = 0x0C;
 	static const uint8_t talk_keys[] = { 0x84, 0x85, 0x9B, 0x9C, 0xA5,
 					     0xA6, 0xA7, 0xA8 };
-	static const uint8_t earpiece[] = { 0x01, 0x13, 0x23 }, loud[] = { 0x03, 0x11, 0x23 };
+	static const uint8_t earpiece[] = { 0x01, 0x13, 0x23 }, loud[] = { 0x03, 0x11, 0x23 },
+			     listen[] = { 0x03, 0x11, 0x21 };
 	static const char open_it[] = "T\303\274r \303\266ffnen";
 	uint8_t d[62] = { 0x92, 0x02, 0xFF, 0x02 };
 	size_t n = 4;
@@ -740,13 +1083,15 @@ static void avm_door(unsigned stage, const char *name, uint16_t id, int opener,
 		say(act, AVM_TAG_SOUND, loud, sizeof(loud));
 		return;
 	}
+	if (stage == DECT_VENDOR_DOOR_OPEN) {	/* the microphone off */
+		say(act, AVM_TAG_SOUND, listen, sizeof(listen));
+		return;
+	}
 	if (stage == DECT_VENDOR_DOOR_TALK) {
-		/* and one more zero behind the element, as the vendor's host has it */
-		say(act, AVM_TAG_ACCEPTED, &off, 1);
-		act->info[act->n_info - 1u][act->info_len[act->n_info - 1u]++] = 0;
-		show_picture(act, 0xFC);
 		if (opener)
 			show(act, d, (uint8_t)door_text(d, 0x0C, open_it));
+		say(act, AVM_TAG_ACCEPTED, &off, 1);
+		show_picture(act, 0xFC);
 		say(act, AVM_TAG_SOUND, earpiece, sizeof(earpiece));
 		say(act, AVM_TAG_KEYS, talk_keys, sizeof(talk_keys));
 		return;
@@ -776,12 +1121,15 @@ const struct dect_vendor_ops dect_vendor_avm = {
 	.rx = avm_rx,
 	.poll = avm_poll,
 	.announce = avm_announce,
+	.model = avm_model,
+	.n_model = sizeof(avm_model),
 	.list_command = avm_list_command,
 	.fields = avm_fields,
 	.n_fields = sizeof(avm_fields),
 	.field = avm_field,
 	.book_sum = avm_book_sum,
 	.service = avm_service,
+	.service_key = avm_service_key,
 	.door_escape = avm_door_escape,
 	.door = avm_door,
 	.door_key = avm_door_key,

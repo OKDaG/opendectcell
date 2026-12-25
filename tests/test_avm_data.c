@@ -124,7 +124,7 @@ static void test_makes_room(void)
 	(void)run(&d, 9000);
 	CHECK_EQ(d.state, DECT_AVM_DATA_DONE);
 	CHECK_EQ(hs.deletes, 2u);
-	/* room enough: only the one with our number goes */
+	/* room enough: nothing goes, and a number it has is not used again */
 	fresh();
 	hs.n_ids = 2;
 	hs.ids[0] = 5;
@@ -132,7 +132,9 @@ static void test_makes_room(void)
 	CHECK_EQ(dect_avm_data_start(&d, 2, 0, &pic, 0), 0);
 	(void)run(&d, 9000);
 	CHECK_EQ(d.state, DECT_AVM_DATA_DONE);
-	CHECK_EQ(hs.deletes, 1u);
+	CHECK_EQ(hs.deletes, 0u);
+	CHECK_EQ(d.pic.id, 2u);
+	CHECK_EQ(hs.got[0], 2u);
 }
 
 static void test_failures(void)
@@ -147,13 +149,13 @@ static void test_failures(void)
 	(void)run(&d, 9000);
 	CHECK_EQ(d.state, DECT_AVM_DATA_FAILED);
 	CHECK(d.why != NULL);
-	/* no one there: seven times, then no more */
+	/* no one there: for 6 s, then no more */
 	CHECK_EQ(dect_avm_data_start(&d, 2, 0, &pic, 0), 0);
-	for (now = 0; now < 5000 && d.state == DECT_AVM_DATA_SYNC; now += 10)
+	for (now = 0; now < 9000 && d.state == DECT_AVM_DATA_SYNC; now += 10)
 		dect_avm_data_tx(&d, b, sizeof(b), now);
 	CHECK_EQ(d.state, DECT_AVM_DATA_FAILED);
-	CHECK(now >= 1750 && now < 2000);
-	CHECK_EQ(d.tries, 7u);
+	CHECK(now >= 6000 && now < 6500);
+	CHECK_EQ(d.tries, 40u);
 }
 
 /* The other side is radio: anything may come. */
