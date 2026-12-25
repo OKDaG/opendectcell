@@ -274,6 +274,15 @@ static void test_phonebook_service(void)
 	CHECK_EQ(act.n_info, 4u);
 	CHECK(act.info_len[0] == 8u && act.info[0][5] == 0x1eu && act.info[0][7] == 6u);
 	CHECK(act.info_len[1] == sizeof(wanted) && memcmp(act.info[1], wanted, sizeof(wanted)) == 0);
+	call[7] = 0x30;
+	call[9] = 0x8b;				/* its speaker key: the loudspeaker on once the far end answers */
+	CHECK_EQ(serve(&v, c, call, sizeof(call), &act), 1);
+	CHECK(act.n_info == 5u && act.number[0] && act.wideband);
+	CHECK_EQ(serve(&v, c, NULL, 0, &act), 1);
+	CHECK(act.n_info == 5u && act.info_len[4] == 10u);
+	CHECK(memcmp(act.info[4], "\x7b\x08\x81\x0b\x74\x22\x03\x02\x10\x22", 10) == 0);
+	call[9] = 0x80;
+	call[7] = 0x31;
 	CHECK_EQ(serve(&v, NULL, call, sizeof(call), &act), 1);
 	CHECK_EQ(act.number[0], 0);
 	for (n = 0; n < sizeof(call); n++) {	/* cut short: never read beyond */

@@ -288,6 +288,7 @@ int dect_cc_setup_id(struct dect_cc *cc, const uint8_t *port_id,
 	cc->incoming = 1;
 	cc->service = 0;
 	cc->service_dialled = 0;
+	cc->codec_change = 0;
 	cc->ti_flag = DECT_TI_ORIGINATOR;
 	cc->ti_value = cc->next_ti;
 	cc->chosen_codec = 0;		/* the handset names it, see rx */
@@ -405,6 +406,9 @@ static void learn_id(const uint8_t *ies, size_t ies_len, uint8_t id,
 #define CODEC_ID_G722		DECT_CC_CODEC_G722
 #define CODEC_LAST		0x80u	/* octet c, bit 8: last in the list */
 #define CODEC_NEGOTIATION	0x90u	/* "codec negotiation possible" */
+
+static const uint8_t g722_only[] = { CODEC_NEGOTIATION, CODEC_ID_G722, 0x00,
+				     0x01u | CODEC_LAST };
 
 /*
  * Our choice, made when the SETUP arrives rather than when CONNECT is
@@ -1156,6 +1160,67 @@ int dect_cc_accept(struct dect_cc *cc)
  * ready, then its keys in {CC-INFO} ([CR 7490/A-0025 §1.1]). The module says
  * what to do; 1 if the escape was one of such a call.
  */
+/*
+ * {CC-SERVICE-CHANGE} to G.722 on a long slot, "audio codec change", our
+ * side the master (TS 102 527-1 §7.3.4, EN 300 175-5 §7.7.38). The vendor's
+ * host sends the same ([CR 7490/A-0027 §4]).
+ */
+static void queue_codec_change(struct dect_cc *cc)
+{
+	static const uint8_t info[] = { 0x8D, 0x80 };
+	unsigned idx;
+	uint8_t *b = txq_slot(cc, &idx);
+	size_t off;
+
+	if (!b || !cc->peer_port_id_len)
+		return;
+	off = dect_nwk_build_hdr(b, DECT_LAPC_MSG_MAX, DECT_PD_CC, cc->ti_flag,
+				 cc->ti_value, DECT_CC_SERVICE_CHANGE);
+	off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
+			      DECT_IE_PORTABLE_IDENTITY, cc->peer_port_id,
+			      cc->peer_port_id_len);
+	if (off)
+		off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
+				      DECT_IE_SERVICE_CHANGE_INFO, info,
+				      sizeof(info));
+	if (off)
+		off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
+				      DECT_IE_CODEC_LIST, g722_only,
+				      sizeof(g722_only));
+	if (!off)
+		return;
+	txq_commit(cc, idx, off);
+	cc->codec_change = 1;
+	cc->codec_change_by = 0;
+}
+
+int dect_cc_codec_change(const struct dect_cc *cc)
+{
+	return dect_cc_busy(cc) && cc->state != DECT_CC_ST_RELEASED ?
+	       cc->codec_change : 0;
+}
+
+/* {IWU-INFO} with the new codec: the handset may unmute (§7.3.4). */
+void dect_cc_codec_changed(struct dect_cc *cc)
+{
+	unsigned idx;
+	uint8_t *b;
+	size_t off;
+
+	if (dect_cc_codec_change(cc) != 2)
+		return;
+	cc->codec_change = 3;
+	b = txq_slot(cc, &idx);
+	if (!b)
+		return;
+	off = dect_nwk_build_hdr(b, DECT_LAPC_MSG_MAX, DECT_PD_CC, cc->ti_flag,
+				 cc->ti_value, DECT_CC_IWU_INFO);
+	off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off, DECT_IE_CODEC_LIST,
+			      g722_only, sizeof(g722_only));
+	if (off)
+		txq_commit(cc, idx, off);
+}
+
 static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 {
 	static const uint8_t g726[] = { CODEC_NEGOTIATION, CODEC_ID_G726, 0x00,
@@ -1201,6 +1266,8 @@ static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 		cc->service = 0;
 		cc->service_dialled = 1;
 		cc->state = DECT_CC_ST_PROCEEDING;
+		if (act.wideband && cc->wideband)
+			queue_codec_change(cc);
 	} else if (act.release) {
 		(void)dect_cc_release_reason(cc, 0x00u);
 	}
@@ -1228,6 +1295,7 @@ static void on_release(struct dect_cc *cc)
 #define CC_SERVICE_TIMER_MS	60000u
 #define RELEASE_REASON_SERVICE_IDLE	0x00u	/* [CR 7490/A-0028 §3.3] */
 
+#define CC_CODEC_CHANGE_MS	3000u	/* an answer to our {CC-SERVICE-CHANGE}; ours, not <CC_service> */
 #define CC_RELEASE_TIMER_MS	36000u	/* <CC.02>, EN 300 175-5 A.1 */
 
 void dect_cc_tick(struct dect_cc *cc, uint64_t now_ms)
@@ -1268,6 +1336,12 @@ void dect_cc_tick(struct dect_cc *cc, uint64_t now_ms)
 
 		cc->service_esc_len = 0;
 		(void)service_call(cc, cc->service_esc, n);
+	}
+	if (cc->codec_change == 1u) {
+		if (!cc->codec_change_by)
+			cc->codec_change_by = now_ms + CC_CODEC_CHANGE_MS;
+		else if (now_ms >= cc->codec_change_by)
+			cc->codec_change = 0;	/* failed: G.726 as before */
 	}
 	if (cc->state == DECT_CC_ST_OVERLAP ||
 	    (cc->service && cc->state == DECT_CC_ST_ACTIVE)) {
@@ -1554,6 +1628,7 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			cc->list_number = 0;
 			cc->service = 0;
 			cc->service_dialled = 0;
+			cc->codec_change = 0;
 			cc->service_esc_len = 0;
 			esc = dect_nwk_find_ie(ies, ies_len,
 					       DECT_IE_ESCAPE_TO_PROPRIETARY, &esc_n);
@@ -1777,6 +1852,16 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 		if (dect_cc_busy(cc)) {
 			queue_msg(cc, cc->ti_flag, DECT_CC_SERVICE_REJECT);
 			cc->stats.service_rejected++;
+		}
+		break;
+	case DECT_CC_SERVICE_ACCEPT:
+	case DECT_CC_SERVICE_REJECT:
+		if (!our_transaction(cc, &h) || cc->codec_change != 1u)
+			break;
+		cc->codec_change = 0;
+		if (h.msg_type == DECT_CC_SERVICE_ACCEPT) {
+			cc->codec_change = 2;
+			cc->chosen_codec = CODEC_ID_G722;
 		}
 		break;
 	case DECT_CC_RELEASE_COM:

@@ -49,6 +49,7 @@ struct dect_vendor_hs {
 	uint16_t hw, fw;		/* what it says it is, 0: not said */
 	uint8_t  book_sum[4];		/* its phonebook copy's checksum */
 	uint8_t  book_sum_known;
+	uint8_t  speaker;		/* the call from its phonebook was dialled with the speaker key */
 };
 
 struct dect_contact;

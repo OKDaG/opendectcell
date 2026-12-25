@@ -612,7 +612,8 @@ void side_call_tick(struct stubd *s, struct side_link *sl, uint64_t now)
 		side_route(s, sl, now);
 		break;
 	}
-	if (sl->bl->lane < 0 && cc->state == DECT_CC_ST_ACTIVE &&
+	if (sl->bl->lane < 0 && dect_cc_codec_change(cc) != 1 &&
+	    (cc->state == DECT_CC_ST_ACTIVE || dect_cc_codec_change(cc) == 2) &&
 	    (cc->incoming || dect_cc_peer_is_speech(cc)) &&
 	    call_auth_ok(s, &sl->bl->link)) {
 		int i = xlane_free(s);
@@ -918,7 +919,9 @@ void base_call_up(void *ctx, uint64_t now)
 	}
 
 	if (!s->base.main_link.bound && call_auth_ok(s, &s->base.main_link.link) &&
+	    dect_cc_codec_change(&s->base.main_link.link.cc) != 1 &&
 	    (s->base.main_link.link.cc.state == DECT_CC_ST_ACTIVE ||
+	     dect_cc_codec_change(&s->base.main_link.link.cc) == 2 ||
 	     (s->base.cfg.bind_first && s->base.main_link.connect_staged &&
 	      s->base.main_link.link.cc.state == DECT_CC_ST_PROCEEDING)) &&
 	    (s->base.main_link.link.cc.incoming ||

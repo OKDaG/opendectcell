@@ -333,7 +333,7 @@ static void test_avm_c6_file(void)
 	CHECK_EQ(hp.lce_ring_on_link, 1u);		/* setup */
 	CHECK_EQ(hp.vendor_module, 1u);			/* DECT_VENDOR_AVM */
 	CHECK(dect_profile_describe(&hp, desc, sizeof(desc)) > 0);
-	CHECK(strcmp(desc, "lce.ring_on_link=setup vendor.module=avm") == 0);
+	CHECK(strcmp(desc, "lce.ring_on_link=setup vendor.module=avm vendor.announce=yes") == 0);
 	/* the manufacturer layer alone changes nothing */
 	dect_profile_resolve(&mfr, NULL, NULL, &hp);
 	CHECK_EQ(hp.lce_ring_on_link, 0u);

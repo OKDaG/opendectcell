@@ -38,6 +38,7 @@
 #define AVM_TAG_KEYS		0x1Au	/* base: keys the handset handles itself */
 #define AVM_TAG_KEYS_WANTED	0x1Bu	/* base: keys it wants to hear of */
 #define AVM_TAG_MODE		0x1Eu	/* base: 2 leaves the menu, 6 a call */
+#define AVM_TAG_SOUND		0x22u	/* base: loudspeaker, earpiece, microphone on or off */
 #define AVM_TAG_SELECTED	0x3Fu	/* handset: entry, check value, key, number */
 #define AVM_TAG_SCREEN		0x80u
 #define AVM_SCREEN_BOOK_CALL	0x27u	/* the phonebook key */
@@ -541,12 +542,15 @@ static void show_dialling(struct dect_iwu_service *act,
 }
 
 /*
- * The far end answered ([CR 7490/A-0027 §1.2]). A call dialled by hand has
- * speech then; one from its phonebook stays silent on the C6 (observed
- * 2026-12-24), also with tag 0x22 of [CR 7490/A-0028 §1.2] after this.
+ * The far end answered ([CR 7490/A-0027 §1.2]). After the speaker key also
+ * loudspeaker on, earpiece off, microphone on, as the vendor's host does when
+ * a speech call is taken hands-free in another service ([CR 7490/A-0028
+ * §1.2]). Its `22 01 02` before dialling left the C6 silent (observed
+ * 2026-12-24).
  */
-static void show_answered(struct dect_iwu_service *act)
+static void show_answered(struct dect_iwu_service *act, int speaker)
 {
+	static const uint8_t loud[] = { 0x02, 0x10, 0x22 };
 	static const uint8_t in_call = 6u;
 	static const uint8_t wanted[] = { 0x87, 0x89, 0x82, 0x8C, 0xA2 };
 	static const uint8_t more[] = { 0x89, 0x8C };
@@ -555,6 +559,8 @@ static void show_answered(struct dect_iwu_service *act)
 	say(act, AVM_TAG_KEYS_WANTED, wanted, sizeof(wanted));
 	say(act, AVM_TAG_KEYS_WANTED, more, sizeof(more));
 	show_picture(act, 0xFC);
+	if (speaker)
+		say(act, AVM_TAG_SOUND, loud, sizeof(loud));
 }
 
 /*
@@ -576,7 +582,7 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 	int served = 0;
 
 	if (!esc) {
-		show_answered(act);
+		show_answered(act, v->speaker);
 		return 1;
 	}
 	if (n < sizeof(avm_head) || memcmp(esc, avm_head, sizeof(avm_head)))
@@ -593,6 +599,8 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 		    p[2] == AVM_SCREEN_KEY)
 			served = p[2];
 	}
+	if (served)
+		v->speaker = 0;
 	if (served == AVM_SCREEN_BOOK)
 		act->connect = 1;
 	if (served != AVM_SCREEN_KEY)
@@ -619,6 +627,14 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 		d = number(e, sel_n >= 7u ? sel[5] | (unsigned)sel[6] << 8 : 0);
 		if (d && strlen(d) < sizeof(act->number)) {
 			strcpy(act->number, d);
+			/*
+			 * In G.726, which the service call has, the C6 stayed
+			 * silent both ways; after the change to G.722 there is
+			 * speech (observed 2026-12-24). It lists G.722 when it
+			 * locates.
+			 */
+			act->wideband = 1;
+			v->speaker = sel[4] == AVM_KEY_SPEAKER;
 			show_dialling(act, e, d);
 			return 1;
 		}

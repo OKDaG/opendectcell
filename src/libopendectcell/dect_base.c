@@ -998,8 +998,15 @@ void dect_base_audio_assign(struct dect_base *b, uint8_t handle,
 void dect_base_audio_path(struct dect_base *b, uint8_t handle)
 {
 	const uint8_t p[2] = { handle, 0x00u };	/* bit 7 clear: connect */
+	int k;
 
 	chip_mail(b, 0x022Du, p, sizeof(p));
+	for (k = -1; k < (int)DECT_BASE_SIDES; k++) {
+		struct dect_base_link *bl = dect_base_party_link(b, k);
+
+		if (bl->active && bl->handle == handle)
+			dect_cc_codec_changed(&bl->link.cc);
+	}
 }
 
 void dect_base_audio_release(struct dect_base *b, uint8_t handle)

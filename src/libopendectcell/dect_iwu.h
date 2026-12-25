@@ -167,6 +167,7 @@ struct dect_iwu_service {
 	uint8_t info_len[5];
 	uint8_t info[5][64];
 	char    number[33];		/* the call becomes a normal one to this number */
+	uint8_t wideband;		/* ... in G.722, when the link carries it */
 	uint8_t release;		/* {CC-RELEASE}, reason "normal" */
 };
 

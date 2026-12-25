@@ -3146,6 +3146,7 @@ static int service_hook(void *ctx, const struct dect_contacts *c, const uint8_t 
 		act->info_len[0] = 3;
 		memcpy(act->info[0], "\x7b\x01\xaa", 3);
 		strcpy(act->number, "0301234567");
+		act->wideband = 1;
 		return 1;
 	case 4:
 		act->release = 1;
@@ -3285,6 +3286,52 @@ static void test_vendor_service_call(void)
 	CHECK_EQ(types_of(&cc, t, sizeof(t)), 1u);	/* the module's display */
 	CHECK_EQ(t[0], DECT_CC_INFO);
 	CHECK_EQ(dect_cc_codec(&cc), DECT_CC_CODEC_G726);
+
+	/* a phonebook call goes to G.722: change, accept, path, {IWU-INFO} (TS 102 527-1 §7.3.4) */
+	for (n = 0; n < 3; n++) {
+		static const uint8_t tail[] = { 0x16, 0x02, 0x8d, 0x80, 0x7c, 0x04, 0x90, 0x03, 0x00, 0x81 };
+		static const uint8_t iwu[] = { 0x83, 0x60, 0x7c, 0x04, 0x90, 0x03, 0x00, 0x81 };
+		uint8_t m[64];
+		size_t k = 0;
+
+		dect_cc_init(&cc);
+		dect_cc_set_overlap(&cc, 1);
+		dect_cc_set_wideband(&cc, 1);
+		cc.iwu.vendor_service = service_hook;
+		cc.iwu.vendor_ctx = &asked;
+		service_says(&cc, DECT_CC_SETUP, 1);
+		dect_cc_tick(&cc, 1000);
+		service_says(&cc, DECT_CC_INFO, 2);
+		service_says(&cc, DECT_CC_INFO, 3);
+		while (cc.out_count)
+			k = dect_cc_poll(&cc, m, sizeof(m));
+		CHECK_EQ(m[0], 0x83u);
+		CHECK_EQ(m[1], DECT_CC_SERVICE_CHANGE);
+		CHECK_EQ(m[2], DECT_IE_PORTABLE_IDENTITY);
+		CHECK(k > sizeof(tail) && memcmp(m + k - sizeof(tail), tail, sizeof(tail)) == 0);
+		CHECK_EQ(dect_cc_codec_change(&cc), 1);
+		dect_cc_codec_changed(&cc);
+		CHECK_EQ(cc.out_count, 0u);		/* not before it is accepted */
+		if (n < 2) {
+			k = dect_nwk_build_hdr(m, sizeof(m), DECT_PD_CC, DECT_TI_ORIGINATOR, 0,
+					       n ? DECT_CC_SERVICE_REJECT : DECT_CC_SERVICE_ACCEPT);
+			dect_cc_rx(&cc, m, k);
+		} else {				/* no answer */
+			dect_cc_tick(&cc, 2000);
+			CHECK_EQ(dect_cc_codec_change(&cc), 1);
+			dect_cc_tick(&cc, 5000);
+		}
+		CHECK_EQ(dect_cc_codec_change(&cc), n ? 0 : 2);
+		CHECK_EQ(dect_cc_codec(&cc), n ? DECT_CC_CODEC_G726 : DECT_CC_CODEC_G722);
+		dect_cc_codec_changed(&cc);
+		k = dect_cc_poll(&cc, m, sizeof(m));
+		CHECK_EQ(k, n ? 0u : sizeof(iwu));
+		CHECK(n || memcmp(m, iwu, sizeof(iwu)) == 0);
+		dect_cc_codec_changed(&cc);
+		CHECK_EQ(cc.out_count, 0u);		/* once */
+		CHECK_EQ(cc.state, DECT_CC_ST_PROCEEDING);
+		CHECK_EQ(dect_cc_connect(&cc), 0);
+	}
 
 	/* released for a ring: the next call is ours, and has speech */
 	dect_cc_init(&cc);
