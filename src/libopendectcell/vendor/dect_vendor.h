@@ -27,6 +27,7 @@
 #define DECT_VENDOR_DUE_MAILBOX		0x10u
 #define DECT_VENDOR_DUE_HINT		0x20u	/* something new, or nothing */
 #define DECT_VENDOR_DUE_SYMBOLS		0x40u
+#define DECT_VENDOR_DUE_DIALLING	0x80u	/* the prefixes and codes of the country */
 
 #define DECT_VENDOR_ACKS	4u
 #define DECT_VENDOR_NAME_MAX	64u
@@ -57,6 +58,14 @@ struct dect_vendor_hs {
 struct dect_contact;
 struct dect_contacts;
 struct dect_iwu_service;
+
+/* Stages of a door call (dect_vendor_ops.door) */
+#define DECT_VENDOR_DOOR_RINGS		0u	/* the handset alerts */
+#define DECT_VENDOR_DOOR_PICTURE	1u	/* it has picture `id` */
+#define DECT_VENDOR_DOOR_TALK		2u	/* answered */
+#define DECT_VENDOR_DOOR_SPEAKER	3u	/* ... hands-free */
+/* What its key asks for (dect_vendor_ops.door_key); DECT_VENDOR_DOOR_SPEAKER too */
+#define DECT_VENDOR_DOOR_OPEN		4u
 
 struct dect_vendor_ops {
 	const char *name;
@@ -90,6 +99,15 @@ struct dect_vendor_ops {
 	int (*service)(void *ctx, const struct dect_contacts *c,
 		       const uint8_t *esc, size_t n,
 		       struct dect_iwu_service *act);
+	/*
+	 * A call from the door: the escape of our {CC-SETUP}, and what the
+	 * handset is shown at each stage, as {CC-INFO}s in act; opener: a key
+	 * opens the door.
+	 */
+	size_t (*door_escape)(uint8_t *out, size_t cap);
+	void (*door)(unsigned stage, const char *name, uint16_t id, int opener,
+		     struct dect_iwu_service *act);
+	unsigned (*door_key)(uint8_t key);
 	/* A proprietary list access command: struct dect_iwu.vendor_command, ctx is the struct dect_vendor_hs. */
 	size_t (*list_command)(void *ctx, uint8_t cmd, const uint8_t *in,
 			       size_t n, uint8_t *out, size_t cap);

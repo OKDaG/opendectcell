@@ -1062,6 +1062,19 @@ static int ring_intern(const struct dect_base *b)
 	return 0;
 }
 
+static const struct dect_vendor_ops *vendor_of(const struct dect_base *b, unsigned i);
+
+struct dect_base_call *dect_base_door_call(struct dect_base *b)
+{
+	unsigned i;
+
+	for (i = 0; i < DECT_BASE_CALLS; i++)
+		if (b->calls[i].id && b->calls[i].party == -1 &&
+		    b->calls[i].door)
+			return &b->calls[i];
+	return NULL;
+}
+
 /* The SETUP's basic service for a call: an internal one says so (wideband unless narrow). */
 static uint8_t ring_svc_for(const struct dect_base *b, unsigned t, int narrow, int intern)
 {
@@ -1194,6 +1207,29 @@ void dect_base_ring_setup(struct dect_base *b, uint64_t now, const char *why)
 					   hp->cc_signal_external);
 		if (hp->cc_name_method == 1 || hp->cc_name_method == 3)
 			clip.name[0] = '\0';	/* display or none */
+	}
+	if (dect_base_door_call(b)) {
+		const struct dect_vendor_ops *ops = vendor_of(b, b->ring.hs);
+		uint8_t esc[16];
+		size_t n = ops && ops->door_escape ?
+			   ops->door_escape(esc, sizeof(esc)) : 0;
+
+		if (n && !dect_cc_setup_service(&bl->link.cc, b->rec.cc_port_id,
+						b->rec.cc_port_id_len,
+						b->rec.cc_fixed_id,
+						b->rec.cc_fixed_id_len,
+						DECT_SIGNAL_ALERT_PATTERN1, esc,
+						n)) {
+			dect_base_ring_callinfo(b, 0);
+			b->ring.state = DECT_BASE_RING_DONE;
+			b->ring.watch = 1;
+			b->ring.coll0 = bl->link.cc.stats.collisions;
+			b->ring.alert0 = bl->link.cc.stats.alerting;
+			dect_base_log(b, "ring: CC-SETUP of a door call queued "
+				      "(%s)", why);
+			return;
+		}
+		/* refused: a normal call then, or the next try */
 	}
 	if (ring_intern(b))		/* EN 300 444 table 23: the internal ring pattern */
 		dect_cc_set_signal(&bl->link.cc, b->cfg.signal_on, DECT_SIGNAL_ALERT_PATTERN0);
@@ -2918,6 +2954,81 @@ static void note_peer_release(struct dect_base *b, struct dect_base_link *bl)
 			      bl->handle, (unsigned)reason, dect_cc_reason_name((unsigned)reason));
 }
 
+static void door_show(struct dect_base *b, struct dect_base_call *c,
+		      unsigned stage, uint16_t id, uint64_t now)
+{
+	const struct dect_vendor_ops *ops = vendor_of(b, (unsigned)c->target);
+	struct dect_iwu_service act;
+	unsigned i;
+
+	if (!ops || !ops->door)
+		return;
+	memset(&act, 0, sizeof(act));
+	ops->door(stage, c->clip.name, id, b->cfg.door_code != NULL, &act);
+	for (i = 0; i < act.n_info; i++)
+		(void)dect_cc_info(party_cc(b, c->party), act.info[i],
+				   act.info_len[i]);
+	dect_base_drain(b, c->party, now);
+}
+
+void dect_base_door_picture(struct dect_base *b, uint16_t id, uint64_t now)
+{
+	struct dect_base_call *c = dect_base_door_call(b);
+
+	if (c && b->main_link.active &&
+	    b->main_link.link.cc.state == DECT_CC_ST_RINGING)
+		door_show(b, c, DECT_VENDOR_DOOR_PICTURE, id, now);
+}
+
+/*
+ * The door call's keys. "Open the door" answers for the far end, if the call
+ * still rings, sends the code as touch tones and ends the call 6 s and 0.5 s
+ * for each digit later; pressed again, it sends the code again
+ * ([CR 7490/A-0029 §3.5]).
+ */
+#define DOOR_ANSWER_MS	800u	/* the far end's speech path is up; ours */
+#define DOOR_DIGIT_MS	300u	/* from digit to digit; ours */
+
+static void door_keys_tick(struct dect_base *b, struct dect_base_call *c,
+			   struct dect_cc *cc, uint64_t now)
+{
+	const struct dect_vendor_ops *ops = vendor_of(b, (unsigned)c->target);
+	uint8_t key = cc->service_key;
+	const char *code = b->cfg.door_code;
+	unsigned what = key && ops && ops->door_key ? ops->door_key(key) : 0;
+
+	cc->service_key = 0;
+	if (key)
+		dect_base_log(b, "door: key %02x%s", key,
+			      cc->state == DECT_CC_ST_RINGING ? " while it rings"
+							      : "");
+	if (what == DECT_VENDOR_DOOR_SPEAKER && cc->state == DECT_CC_ST_ACTIVE)
+		door_show(b, c, DECT_VENDOR_DOOR_SPEAKER, 0, now);
+	if (what == DECT_VENDOR_DOOR_OPEN && code && *code) {
+		c->open_at = now;
+		c->open_n = 0;
+		if (!c->answered) {
+			c->answered = 1;
+			c->open_at = now + DOOR_ANSWER_MS;
+			dect_base_call_event(b, c, "answered", NULL, NULL);
+		}
+	}
+	if (!c->open_at || now < c->open_at)
+		return;
+	if (code && code[c->open_n]) {
+		const char d[2] = { code[c->open_n++], '\0' };
+
+		dect_base_call_event(b, c, "digit", "d", d);
+		c->open_at = now + (code[c->open_n] ? DOOR_DIGIT_MS :
+				    6000u + 500u * c->open_n);
+		return;
+	}
+	c->open_at = 0;
+	dect_base_log(b, "door: opened, the call ends");
+	if (dect_cc_release(cc) == 0)
+		dect_base_drain(b, c->party, now);
+}
+
 void dect_base_bridge_tick(struct dect_base *b, uint64_t now)
 {
 	unsigned i;
@@ -2989,6 +3100,9 @@ void dect_base_bridge_tick(struct dect_base *b, uint64_t now)
 				c->rang = 1;
 				dect_base_call_event(b, c, "ringing", NULL,
 						     NULL);
+				if (c->door)
+					door_show(b, c, DECT_VENDOR_DOOR_RINGS,
+						  0, now);
 			}
 			if (!c->answered && cc->state == DECT_CC_ST_ACTIVE &&
 			    party_auth_ok(b, c->party)) {
@@ -2998,8 +3112,13 @@ void dect_base_bridge_tick(struct dect_base *b, uint64_t now)
 					      dect_base_party_slot(b, c->party));
 				dect_base_call_event(b, c, "answered", NULL,
 						     NULL);
+				if (c->door)
+					door_show(b, c, DECT_VENDOR_DOOR_TALK,
+						  0, now);
 			}
 		}
+		if (cc && c->door && cc->service_out)
+			door_keys_tick(b, c, cc, now);
 		if (c->busy_seen && !busy) {
 			dect_base_log(b, "bridge: call %u ended on the handset",
 				      c->id);
@@ -3183,6 +3302,15 @@ static void call_in(struct dect_base *b, const struct dect_ctl_msg *m,
 	c->since = now;
 	c->target = (int)t;
 	c->clip = clip;
+	/*
+	 * Noted for a side ring too: it may take the main one, see
+	 * main_ring_swap(). On a side link it rings as any call.
+	 */
+	c->door = !intern && num && *num && b->cfg.door_number &&
+		  !strcmp(num, b->cfg.door_number) && b->prof[t].vendor_announce &&
+		  vendor_of(b, t) && vendor_of(b, t)->door_escape;
+	if (c->door)				/* the picture needs the long slot */
+		c->narrow = 0;
 	if (wp != DECT_BASE_PARTY_NONE) {
 		if (dect_base_call_waiting(b, c, wp, &clip, now)) {
 			c->id = 0;
@@ -3879,6 +4007,7 @@ static void vendor_locate(struct dect_base *b, const struct dect_link *l)
 				DECT_VENDOR_DUE_MAILBOX |
 				DECT_VENDOR_DUE_HINT |
 				DECT_VENDOR_DUE_SYMBOLS |
+				DECT_VENDOR_DUE_DIALLING |
 				(c ? DECT_VENDOR_DUE_CONTACTS : 0)));
 	if (c)
 		b->vendor_gen[i] = c->generation;

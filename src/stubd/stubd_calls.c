@@ -918,7 +918,8 @@ void base_call_up(void *ctx, uint64_t now)
 		       s->base.main_link.link.cc.peer_basic_service);
 	}
 
-	if (!s->base.main_link.bound && call_auth_ok(s, &s->base.main_link.link) &&
+	if (!s->base.main_link.bound && !door_busy(s) &&
+	    call_auth_ok(s, &s->base.main_link.link) &&
 	    dect_cc_codec_change(&s->base.main_link.link.cc) != 1 &&
 	    (s->base.main_link.link.cc.state == DECT_CC_ST_ACTIVE ||
 	     dect_cc_codec_change(&s->base.main_link.link.cc) == 2 ||

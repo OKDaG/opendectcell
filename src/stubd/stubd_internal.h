@@ -189,6 +189,9 @@ int stubd_test_run(struct stubd *s);
 #endif
 
 #include "dect_g722.h"
+#ifdef DECT_WITH_VENDOR_AVM
+#include "vendor/vendor_avm_data.h"
+#endif
 
 /* Short read window per candidate slot while probing (blocks ~4 ms each). */
 #define PROBE_BLOCKS	40u
@@ -281,6 +284,28 @@ struct side_link {
 #define IC_PAGES	DECT_BASE_IC_PAGES
 
 #define IC_PAGE_MS	DECT_BASE_IC_PAGE_MS
+
+#ifdef DECT_WITH_VENDOR_AVM
+/* The picture for a door call, see stubd_door.c. */
+struct door {
+	enum { DOOR_OFF, DOOR_CODEC, DOOR_BINDING, DOOR_UP, DOOR_CLOSING } st;
+	uint64_t at, now;
+	unsigned call;			/* the bridge call it was tried for */
+	uint8_t  handle;
+	uint16_t id;			/* of the last picture */
+	int      asked;			/* for the change to G.722 */
+	int      shown;			/* the handset has it and was told to show it */
+	uint8_t  jpeg[DECT_AVM_PICTURE_MAX];
+	size_t   len;
+	struct dect_avm_data data;
+	/* lane 0: the pair of octets now going out, its half, the received pairs' place */
+	uint8_t  cur[2];
+	unsigned phase, parity;
+	int      locked;
+	uint32_t rx_prev;
+	unsigned words, live;		/* for the log */
+};
+#endif
 
 struct xlane {
 	int      used;		/* bound to a side link's call */
@@ -410,6 +435,9 @@ struct stubd {
 	int show_params;	/* log parameter bytes (may hold identity data) */
 	const char *xmail[20];	/* extra mails to send once the session is up */
 	struct xlane xl[XLANE_MAX];
+#ifdef DECT_WITH_VENDOR_AVM
+	struct door door;
+#endif
 	/* An internal call: base.ic (dect_base.h, S3q); its codec mismatch reported */
 	int ic_warned;
 	/* Deregistering a handset: base.dereg (dect_base.h, S4b) */
@@ -919,6 +947,9 @@ struct stubd {
 		const char *profile_dir;	/* -a profiles=DIR */
 		const char *ctl_path;	/* -a ctl=PATH, the control socket */
 		const char *line_name;	/* -a linename=NAME, "Line 1" */
+		const char *door_number;	/* -a door=NUMBER, the door station */
+		const char *door_code;	/* -a dooropen=DIGITS, what opens it */
+		const char *door_pic;	/* -a doorpic=FILE, its picture */
 		int      no_ctl;	/* -a noctl */
 		/*
 		 * ring=MS: MS ms after the radio is up, call the handset.
@@ -1150,7 +1181,7 @@ enum { STUB_UNKNOWN, STUB_0825, STUB_OTHER };
  * of noise. None of the inputs changes within a block, so tx_block() asks
  * once per block.
  */
-enum lane0_src { L0_IDLE, L0_BRIDGE, L0_PEER, L0_RAW, L0_PLAY, L0_LOOP };
+enum lane0_src { L0_IDLE, L0_BRIDGE, L0_PEER, L0_RAW, L0_PLAY, L0_LOOP, L0_DATA };
 
 #define SSC_N_DESC	16u	/* 64 ms of blocks queued for read() */
 
@@ -1431,6 +1462,12 @@ void mem_reply(struct stubd *s, const struct dect_mail *m);
 void send_audio_disconnect(struct stubd *s, uint8_t handle);
 void send_audio_connect(struct stubd *s, uint8_t handle, uint8_t chan);
 void audio_connect_fallback(struct stubd *s, uint64_t now);
+/* stubd_door.c */
+int door_confirmed(struct stubd *s, const struct dect_mail *m);
+int door_busy(const struct stubd *s);
+int door_up(const struct stubd *s);
+void door_frame(struct stubd *s, uint8_t *out, const uint8_t *in);
+void door_tick(struct stubd *s, uint64_t now);
 void remode_tick(struct stubd *s, uint64_t now);
 void seq_tick(struct stubd *s, uint64_t now);
 void mem_dump_tick(struct stubd *s, uint64_t now);

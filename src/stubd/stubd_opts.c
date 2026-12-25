@@ -15,7 +15,8 @@ static const char *const audio_word_keys[] = {
 	"seqstep", "play", "playpcm", "playraw", "led",
 	"statefile", "profiles", "ctl", "linename", "remote", "sockgroup",
 	"clip", "memdump", "latemail", "timesync", "codeclist", "infoie",
-	"lane2", "lane3", "cnip", "rfpicheck",
+	"lane2", "lane3", "cnip", "rfpicheck", "door", "doorpic",
+	"dooropen",
 };
 
 static int audio_word_key(const char *key, size_t klen)
@@ -331,6 +332,19 @@ int parse_audio(struct audio_cfg *a, const char *spec)
 			if (!name)
 				return -1;
 			a->line_name = name;
+		} else if ((klen == 4 && !memcmp(key, "door", 4)) ||
+			   (klen == 7 && !memcmp(key, "doorpic", 7)) ||
+			   (klen == 8 && !memcmp(key, "dooropen", 8))) {
+			char *text = audio_value(eq, spec);
+
+			if (!text)
+				return -1;
+			if (klen == 4)
+				a->door_number = text;
+			else if (klen == 8)
+				a->door_code = text;
+			else
+				a->door_pic = text;
 		} else if (eq && klen == 9 && !memcmp(key, "rfpicheck", 9)) {
 			unsigned k, b;
 
@@ -550,6 +564,12 @@ void usage(void)
 		"           rfpicheck=HEX10 compare the RFPI the chip reports in\n"
 		"                     0xF601 with these 5 bytes and log only the\n"
 		"                     verdict (B0)\n"
+		"           door=NUMBER a call from this number is the door station's:\n"
+		"                     a handset whose vendor module knows door calls\n"
+		"                     is rung with one (VENDOR=avm)\n"
+		"           dooropen=DIGITS sent to it as touch tones by the key\n"
+		"                     \"open the door\", e.g. 1#\n"
+		"           doorpic=FILE the JPEG for it, 240x253, read at each call\n"
 		"           profiles=DIR  where the handset profiles are read from\n"
 		"                     (default /etc/opendectcell/profiles)\n"
 		"           ring=MS calls the handset MS ms after start-up: page\n"

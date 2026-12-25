@@ -255,6 +255,8 @@ static void handle_reg_mail(struct stubd *s, const struct dect_mail *m, uint64_t
 		 * which we do not yet read. Until we do, binding audio here is
 		 * an assumption, and the run summary says so.
 		 */
+		if (door_confirmed(s, m))
+			break;
 		if (s->base.main_link.bound && !s->base.main_link.path_on &&
 		    m->param_len >= 4 && m->param[0] == s->base.main_link.handle) {
 			uint8_t chan = m->param[1] & 0x0Fu;
@@ -556,6 +558,7 @@ static void loop_tick(struct stubd *s, uint64_t now)
 	}
 	if (s->do_register) {
 		audio_connect_fallback(s, now);
+		door_tick(s, now);
 		send_conn_status_req(s, now);
 		ring_tick(s, now);
 	}
@@ -1203,6 +1206,8 @@ int main(int argc, char **argv)
 	s.base.cfg.ring_on_link = s.audio.ring_link;
 	s.base.cfg.pin = s.pin;
 	s.base.cfg.line_name = s.audio.line_name;
+	s.base.cfg.door_number = s.audio.door_number;
+	s.base.cfg.door_code = s.audio.door_code;
 	memcpy(s.base.cfg.codeclist, s.audio.codeclist, s.audio.codeclist_len);
 	s.base.cfg.codeclist_len = s.audio.codeclist_len;
 	s.base.cfg.locate_validity = s.audio.locate_validity;

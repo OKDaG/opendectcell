@@ -18,3 +18,4 @@
 #include "../src/stubd/stubd_ctl.c"
 #include "../src/stubd/stubd_cell.c"
 #include "../src/stubd/stubd_opts.c"
+#include "../src/stubd/stubd_door.c"

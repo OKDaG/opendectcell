@@ -303,6 +303,9 @@ static enum lane0_src lane0_source(const struct stubd *s, const uint8_t *rx,
 	int mode2 = s->reg.call_wideband || !s->audio.remode_ms ||
 		    s->reg.remode_done;
 
+	if (door_up(s) && w < s->slots && w != (unsigned int)s->tx_slot)
+		return L0_DATA;
+
 	if (!s->base.main_link.bound || w >= s->slots ||
 	    w == (unsigned int)s->tx_slot)
 		return L0_IDLE;
@@ -393,7 +396,8 @@ void tx_block(struct stubd *s, unsigned int fpb, uint8_t *frames,
 
 	if (s->tx_slot < 0)
 		return;
-	tmpl = s->tx_tmpl + (s->base.main_link.bound || s->cell.media_n ?
+	tmpl = s->tx_tmpl + (s->base.main_link.bound || door_up(s) ||
+			     s->cell.media_n ?
 			     fb : 0u);
 	src0 = lane0_source(s, rx, &peer);
 	for (f = 0; f < fpb; f++) {
@@ -436,6 +440,9 @@ void tx_block(struct stubd *s, unsigned int fpb, uint8_t *frames,
 			}
 			break;
 		}
+		case L0_DATA:
+			door_frame(s, fr + w * 2u, in ? in + w * 2u : NULL);
+			break;
 		case L0_IDLE:
 			break;
 		}

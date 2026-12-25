@@ -34,16 +34,19 @@
 #define AVM_TAG_TIME		0x84u
 #define AVM_TAG_SYMBOLS		0x85u
 #define AVM_TAG_START_SCREEN	0x88u
+#define AVM_TAG_DIALLING	0x8Fu
 #define AVM_TAG_EVENT		0x94u
 /* in a service call, {CC-SETUP} and {CC-INFO} */
 #define AVM_TAG_KEYS		0x1Au	/* base: keys the handset handles itself */
 #define AVM_TAG_KEYS_WANTED	0x1Bu	/* base: keys it wants to hear of */
 #define AVM_TAG_MODE		0x1Eu	/* base: 2 leaves the menu, 6 a call */
+#define AVM_TAG_DISPLAY		0x23u	/* base: 1 for the door call, no more is known */
 #define AVM_TAG_SOUND		0x22u	/* base: loudspeaker, earpiece, microphone on or off */
 #define AVM_TAG_SELECTED	0x3Fu	/* handset: entry, check value, key, number */
 #define AVM_TAG_SCREEN		0x80u
 #define AVM_SCREEN_BOOK_CALL	0x27u	/* the phonebook key */
 #define AVM_SCREEN_BOOK		0x45u	/* the handset shows its own copy */
+#define AVM_SCREEN_DOOR		0x41u	/* a call from the door */
 #define AVM_SCREEN_KEY		0x46u	/* a key in it */
 #define AVM_KEY_CALL		0x80u
 #define AVM_KEY_SPEAKER		0x8Bu
@@ -225,6 +228,20 @@ static size_t avm_symbols(const struct dect_vendor_hs *v, uint8_t *out,
 	return build(out, cap, AVM_TAG_SYMBOLS, v->seq, d, sizeof(d));
 }
 
+/*
+ * Settings, then the prefix of an area code, the area code, the prefix of a
+ * country code, the country code, each with a zero ([CR 7490/A-0030 §1.4]).
+ * Germany, no area code, as a base has it whose user entered none.
+ */
+static size_t avm_dialling(const struct dect_vendor_hs *v, uint8_t *out,
+			   size_t cap)
+{
+	static const uint8_t d[] = { 0x08, 0x03, '0', 0, 0, '0', '0', 0,
+				     '4', '9', 0 };
+
+	return build(out, cap, AVM_TAG_DIALLING, v->seq, d, sizeof(d));
+}
+
 /* The standard's list change notice, in the vendor's envelope. */
 static size_t avm_contacts(const struct dect_vendor_hs *v, uint8_t *out,
 			   size_t cap)
@@ -247,6 +264,7 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 		DECT_VENDOR_DUE_NAME, DECT_VENDOR_DUE_TIME,
 		DECT_VENDOR_DUE_COUNTERS, DECT_VENDOR_DUE_MAILBOX,
 		DECT_VENDOR_DUE_HINT, DECT_VENDOR_DUE_SYMBOLS,
+		DECT_VENDOR_DUE_DIALLING,
 		DECT_VENDOR_DUE_CONTACTS,
 	};
 	unsigned k;
@@ -310,6 +328,9 @@ static size_t avm_poll(struct dect_vendor_hs *v, uint64_t now, int acks_only,
 	case DECT_VENDOR_DUE_SYMBOLS:
 		*what = "the symbols";
 		return avm_symbols(v, out, cap);
+	case DECT_VENDOR_DUE_DIALLING:
+		*what = "the country's prefixes";
+		return avm_dialling(v, out, cap);
 	default:
 		*what = "the contacts changed";
 		return avm_contacts(v, out, cap);
@@ -671,6 +692,80 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 	return 1;
 }
 
+/* A call from the door ([CR 7490/A-0029 §3]), analysed. */
+static size_t avm_door_escape(uint8_t *out, size_t cap)
+{
+	static const uint8_t d[] = { 0x81, 0x0B, 0x74, AVM_TAG_SCREEN, 0x01,
+				     AVM_SCREEN_DOOR };
+
+	if (cap < sizeof(d))
+		return 0;
+	memcpy(out, d, sizeof(d));
+	return sizeof(d);
+}
+
+/* A line of text at a place of its own: the title, or a key's label. */
+static size_t door_text(uint8_t *d, uint8_t place, const char *s)
+{
+	size_t n = latin1(d + 4, 16, s);
+
+	d[0] = 0x90;
+	d[1] = (uint8_t)(2u + n);
+	d[2] = place;
+	d[3] = 0x1A;
+	return 4u + n;
+}
+
+/* [CR 7490/A-0029 §3.3] */
+static unsigned avm_door_key(uint8_t key)
+{
+	return key == 0x89u ? DECT_VENDOR_DOOR_OPEN :
+	       key == 0x88u || key == AVM_KEY_SPEAKER ? DECT_VENDOR_DOOR_SPEAKER : 0;
+}
+
+static void avm_door(unsigned stage, const char *name, uint16_t id, int opener,
+		     struct dect_iwu_service *act)
+{
+	static const uint8_t keys[] = { 0x8A, 0xA1, 0x8F }, on = 1u,
+			     clear = 0x0C;
+	static const uint8_t talk_keys[] = { 0x84, 0x85, 0x9B, 0x9C, 0xA5,
+					     0xA6, 0xA7, 0xA8 };
+	static const uint8_t earpiece[] = { 0x01, 0x13, 0x23 }, loud[] = { 0x03, 0x11, 0x23 };
+	static const char open_it[] = "T\303\274r \303\266ffnen";
+	uint8_t d[62] = { 0x92, 0x02, 0xFF, 0x02 };
+	size_t n = 4;
+
+	if (stage == DECT_VENDOR_DOOR_SPEAKER) {
+		say(act, AVM_TAG_SOUND, loud, sizeof(loud));
+		return;
+	}
+	if (stage == DECT_VENDOR_DOOR_TALK) {
+		show_picture(act, 0xFC);
+		if (opener)
+			show(act, d, (uint8_t)door_text(d, 0x0C, open_it));
+		say(act, AVM_TAG_SOUND, earpiece, sizeof(earpiece));
+		say(act, AVM_TAG_KEYS, talk_keys, sizeof(talk_keys));
+		return;
+	}
+	if (stage == DECT_VENDOR_DOOR_RINGS) {
+		say(act, AVM_TAG_KEYS, keys, sizeof(keys));
+		say(act, AVM_TAG_DISPLAY, &on, 1);
+		show(act, &clear, 1);
+		id = 0xFFFEu;			/* the placeholder it has */
+	}
+	n += door_text(d + n, 0x06, name && *name ? name : "T\303\274r");
+	d[n++] = 0x94;
+	d[n++] = 0x07;
+	d[n++] = (uint8_t)id;
+	d[n++] = (uint8_t)(id >> 8);
+	memset(d + n, 0, 5);
+	n += 5u;
+	n += door_text(d + n, 0x08, "Annehmen");
+	if (opener)
+		n += door_text(d + n, 0x0C, open_it);
+	show(act, d, (uint8_t)n);
+}
+
 const struct dect_vendor_ops dect_vendor_avm = {
 	.name = "avm",
 	.emc = 0x0B74u,
@@ -683,4 +778,7 @@ const struct dect_vendor_ops dect_vendor_avm = {
 	.field = avm_field,
 	.book_sum = avm_book_sum,
 	.service = avm_service,
+	.door_escape = avm_door_escape,
+	.door = avm_door,
+	.door_key = avm_door_key,
 };

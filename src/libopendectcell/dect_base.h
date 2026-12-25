@@ -318,6 +318,10 @@ struct dect_base_call {
 	int      narrow;
 	int      out;		/* 1: the handset called out, 0: call-in */
 	int      intern;	/* an internal call (API 153): its SETUP says so, no line */
+	int      door;		/* from cfg.door_number, to a handset whose module rings it as a door call */
+	/* its key "open the door": the next digit of cfg.door_code, when; past the last, when the call ends */
+	unsigned open_n;
+	uint64_t open_at;	/* 0: not asked for */
 	int      busy_seen;	/* the CC call existed */
 	int      rang, answered;	/* events sent */
 	uint64_t since;
@@ -433,6 +437,12 @@ struct dect_base_cfg {
 	 */
 	const char *const *reg_pins;
 	unsigned n_reg_pins;
+	/*
+	 * An external caller with this number is the door: a handset whose
+	 * vendor's module knows door calls is rung with one, on the main link.
+	 */
+	const char *door_number;
+	const char *door_code;	/* the digits that open the door, NULL: none */
 	const char *line_name;	/* Line 1's default name, NULL: "Line 1" (S3x) */
 	/* codeclist=: a <<CODEC-LIST>> for FP-originated SETUPs (S3z) */
 	uint8_t  codeclist[31];
@@ -1097,6 +1107,11 @@ void dect_base_ic_tick(struct dect_base *b, uint64_t now);
  */
 void dect_base_call_clear(struct dect_base *b, struct dect_base_call *c);
 /* The main link can ring: no call, no ring of its own. */
+/* The door call on the main link (struct dect_base_call.door), or NULL. */
+struct dect_base_call *dect_base_door_call(struct dect_base *b);
+/* Its handset has picture `id`: show it. */
+void dect_base_door_picture(struct dect_base *b, uint16_t id, uint64_t now);
+
 int dect_base_main_free(struct dect_base *b);
 /* Ring record t on the main link for call c; dect_base_ring_tick() pages. */
 void dect_base_ring_main(struct dect_base *b, struct dect_base_call *c,

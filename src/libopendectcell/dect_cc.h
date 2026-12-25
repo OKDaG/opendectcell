@@ -215,6 +215,8 @@ struct dect_cc {
 	 * to switch, 3 done, {IWU-INFO} sent.
 	 */
 	uint8_t  codec_change;
+	uint8_t  service_out;	/* dect_cc_setup_service(): a vendor's service call of ours */
+	uint8_t  service_key;	/* ... its last key that is no digit (0x80..), the owner takes it */
 	uint64_t codec_change_by;	/* 1: no answer by then, no change */
 	uint8_t  service_esc[24];
 	uint8_t  service_esc_len;
@@ -542,6 +544,16 @@ int dect_cc_setup_id(struct dect_cc *cc, const uint8_t *port_id,
 		     const struct dect_clip *id);
 
 /*
+ * The same for a vendor's service call from our side: call class "service",
+ * the <<SIGNAL>>, G.722 as the only codec and the vendor's escape, no caller
+ * identity (its host draws that). From there on an incoming call.
+ */
+int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
+			  size_t port_id_len, const uint8_t *fixed_id,
+			  size_t fixed_id_len, uint8_t signal,
+			  const uint8_t *esc, size_t esc_len);
+
+/*
  * Choose the <<SIGNAL>> IE of the next FP-originated SETUP. `value` is the
  * signal code: DECT_SIGNAL_ALERT_PATTERN1 (0x41, external call) is the
  * default from dect_cc_init(), DECT_SIGNAL_ALERT_PATTERN0 (0x40) marks an
@@ -580,6 +592,8 @@ int dect_cc_is_service(const struct dect_cc *cc);
  * before the far end answers, and says so when the path is on.
  */
 int dect_cc_codec_change(const struct dect_cc *cc);
+/* Start it, for a call of dect_cc_setup_service() that rings or is active. 0, or -1. */
+int dect_cc_change_codec(struct dect_cc *cc);
 void dect_cc_codec_changed(struct dect_cc *cc);
 
 /* We released a vendor's service call and the handset has not confirmed it yet. */

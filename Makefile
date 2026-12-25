@@ -15,7 +15,7 @@ FW7520  := work/7520/rootfs/lib/firmware
 export OPENDECTCELL_STUB_HEX ?= $(FW7520)/dectfw_secondlevel_441.hex
 export OPENDECTCELL_FL_HEX   ?= $(FW7520)/dectfw_firstlevel_441_slow.hex
 
-TESTS := $(BUILD)/test_fwimage $(BUILD)/test_mail $(BUILD)/test_session $(BUILD)/test_audio $(BUILD)/test_cs $(BUILD)/test_lc $(BUILD)/test_lapc $(BUILD)/test_nwk $(BUILD)/test_dsaa $(BUILD)/test_mm $(BUILD)/test_cc $(BUILD)/test_iwu $(BUILD)/test_g722 $(BUILD)/test_clip $(BUILD)/test_callinfo $(BUILD)/test_time $(BUILD)/test_link $(BUILD)/test_diag $(BUILD)/test_profile $(BUILD)/test_ctl $(BUILD)/test_ssc_align $(BUILD)/test_cell $(BUILD)/test_trace $(BUILD)/test_contacts $(BUILD)/test_calls $(BUILD)/test_stubd $(BUILD)/test_stubd_cell $(BUILD)/test_base $(BUILD)/test_peers $(BUILD)/test_vendor $(BUILD)/test_avm_data
+TESTS := $(BUILD)/test_fwimage $(BUILD)/test_mail $(BUILD)/test_session $(BUILD)/test_audio $(BUILD)/test_cs $(BUILD)/test_lc $(BUILD)/test_lapc $(BUILD)/test_nwk $(BUILD)/test_dsaa $(BUILD)/test_mm $(BUILD)/test_cc $(BUILD)/test_iwu $(BUILD)/test_g722 $(BUILD)/test_clip $(BUILD)/test_callinfo $(BUILD)/test_time $(BUILD)/test_link $(BUILD)/test_diag $(BUILD)/test_profile $(BUILD)/test_ctl $(BUILD)/test_ssc_align $(BUILD)/test_cell $(BUILD)/test_trace $(BUILD)/test_contacts $(BUILD)/test_calls $(BUILD)/test_stubd $(BUILD)/test_stubd_cell $(BUILD)/test_base $(BUILD)/test_peers $(BUILD)/test_vendor $(BUILD)/test_avm_data $(BUILD)/test_stubd_door
 FWLOAD_SRC := src/fwload/dect-fwload.c src/fwload/loader.c src/fwload/fwimage.c
 
 # Cross build for the 7520 with the OpenWrt SDK (the release of tools/release/OPENWRT_VERSION, ipq40xx/generic).
@@ -27,7 +27,8 @@ XCC     := $(TCBIN)/arm-openwrt-linux-gcc
 # VENDOR=avm builds them in. The tests have them all.
 VENDOR     ?=
 VENDOR_ALL := avm
-VENDOR_SRC := $(patsubst %,src/libopendectcell/vendor/vendor_%.c,$(VENDOR))
+VENDOR_SRC := $(patsubst %,src/libopendectcell/vendor/vendor_%.c,$(VENDOR)) \
+	$(if $(filter avm,$(VENDOR)),src/libopendectcell/vendor/vendor_avm_data.c)
 VENDOR_DEF := $(if $(filter avm,$(VENDOR)),-DDECT_WITH_VENDOR_AVM)
 VENDOR_ALL_SRC := $(patsubst %,src/libopendectcell/vendor/vendor_%.c,$(VENDOR_ALL))
 VENDOR_ALL_DEF := -DDECT_WITH_VENDOR_AVM
@@ -35,7 +36,7 @@ VENDOR_ALL_DEF := -DDECT_WITH_VENDOR_AVM
 # dect-stubd: framing, session, the C-plane stack, and the A-law codec for the
 # transmit test tone (dect_audio.c pulls in libm).
 # The daemon's own files (src/stubd/README.md); the tests compile them into one unit (tests/stubd_unit.h).
-STUBD_C := src/stubd/dect-stubd.c src/stubd/stubd_link.c src/stubd/stubd_audio.c src/stubd/stubd_host.c src/stubd/stubd_calls.c \
+STUBD_C := src/stubd/dect-stubd.c src/stubd/stubd_door.c src/stubd/stubd_link.c src/stubd/stubd_audio.c src/stubd/stubd_host.c src/stubd/stubd_calls.c \
 	src/stubd/stubd_handsets.c src/stubd/stubd_ctl.c src/stubd/stubd_cell.c src/stubd/stubd_opts.c
 STUBD_H := src/stubd/stubd_internal.h src/stubd/ssc_align.h
 STUBD_SRC := $(STUBD_C) src/stubd/ssc_align.c src/libopendectcell/dect_mail.c src/libopendectcell/dect_session.c \
@@ -138,6 +139,14 @@ $(BUILD)/test_stubd: tests/test_stubd.c tests/stubd_unit.h $(STUBD_SRC) $(STUBD_
 		-DAB_PATH='"$(BUILD)/stubd-test-run/audio.sock"' \
 		-o $@ tests/test_stubd.c $(filter-out $(STUBD_C),$(STUBD_SRC)) -lm
 
+# The picture of a door call over lane 0 (stubd_door.c), as in a build with VENDOR=avm
+DOOR_SRC := $(sort $(filter src/libopendectcell/%,$(STUBD_SRC)) $(VENDOR_ALL_SRC) src/libopendectcell/vendor/vendor_avm_data.c)
+$(BUILD)/test_stubd_door: tests/test_stubd_door.c tests/avm_handset.h tests/stubd_unit.h $(STUBD_SRC) $(DOOR_SRC) $(STUBD_H) tests/check.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(DEFS) $(SAN) $(STUBD_INC) $(VENDOR_ALL_DEF) -DSTUBD_TEST -DDECT_RUN_DIR='"$(BUILD)/stubd-door-run"' \
+		-DAB_PATH='"$(BUILD)/stubd-door-run/audio.sock"' \
+		-o $@ tests/test_stubd_door.c $(filter-out $(STUBD_C),$(filter src/stubd/%,$(STUBD_SRC))) $(DOOR_SRC) -lm
+
 # The cell side's media (dect-stubd -K, cell-protocol.md §8), the same way
 $(BUILD)/test_stubd_cell: tests/test_stubd_cell.c tests/stubd_unit.h $(STUBD_SRC) $(STUBD_H) tests/check.h
 	@mkdir -p $(BUILD)
@@ -154,7 +163,7 @@ $(BUILD)/test_vendor: tests/test_vendor.c src/libopendectcell/vendor/dect_vendor
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $(VENDOR_ALL_DEF) -o $@ tests/test_vendor.c src/libopendectcell/vendor/dect_vendor.c $(VENDOR_ALL_SRC) src/libopendectcell/dect_nwk.c src/libopendectcell/dect_time.c src/libopendectcell/dect_contacts.c
 
-$(BUILD)/test_avm_data: tests/test_avm_data.c src/libopendectcell/vendor/vendor_avm_data.c src/libopendectcell/vendor/vendor_avm_data.h tests/check.h
+$(BUILD)/test_avm_data: tests/test_avm_data.c src/libopendectcell/vendor/vendor_avm_data.c src/libopendectcell/vendor/vendor_avm_data.h tests/avm_handset.h tests/check.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) -o $@ tests/test_avm_data.c src/libopendectcell/vendor/vendor_avm_data.c
 

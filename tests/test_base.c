@@ -738,6 +738,200 @@ static void test_vendor_module_follows_the_profile(void)
 	n_sent = 0;
 }
 
+/* All NWK messages to the handset, one after the other. */
+static uint8_t door_tx[16][80];
+static size_t door_len[16];
+static unsigned door_n;
+
+static void door_keep(void *ctx, const uint8_t *msg, size_t len)
+{
+	(void)ctx;
+	if (door_n < 16u && len <= sizeof(door_tx[0])) {
+		memcpy(door_tx[door_n], msg, len);
+		door_len[door_n++] = len;
+	}
+}
+
+static void door_drain(struct dect_base *b)
+{
+	unsigned k;
+
+	for (k = 0; k < 16u; k++) {
+		b->main_link.link.lapc.outstanding = 0;		/* acknowledged */
+		dect_base_drain(b, -1, 3000);
+	}
+}
+
+/* cfg.door_number: a call from it rings a handset with vendor.module = avm as a door call; any other call and handset as ever. */
+static void test_door_call(void)
+{
+	static const uint8_t alerting[] = { 0x83, 0x01 }, connect[] = { 0x83, 0x07 };
+	static const uint8_t esc[] = { 0x7b, 0x06, 0x81, 0x0b, 0x74, 0x80, 0x01, 0x41 };
+	static const uint8_t title[] = {
+		0x28, 0x20, 0x92, 0x02, 0xff, 0x02, 0x90, 0x05, 0x06, 0x1a, 'T', 0xfc, 'r',
+		0x94, 0x07, 0xfe, 0xff, 0, 0, 0, 0, 0, 0x90, 0x0a, 0x08, 0x1a, 'A', 'n', 'n', 'e', 'h', 'm', 'e', 'n'
+	};
+	static const char *const line[] = {
+		"call-in hs=1 number=12 codec=nb sip=x", "call-in hs=1 number=0301234 sip=x", "call-in hs=1 number=12 sip=x",
+	};
+	struct dect_base b;
+	struct dect_ctl_msg m;
+	struct dect_base_reply r;
+	struct dect_cc *cc = &b.main_link.link.cc;
+	unsigned k;
+
+	for (k = 0; k < 3u; k++) {
+		dect_base_init(&b);
+		b.ops = &ops;
+		b.n_hs = 1;
+		b.hs[0].slot = 1;
+		b.hs[0].cc_fixed_id_len = 5;
+		b.hs[0].cc_port_id_len = 7;
+		b.loaded[0] = 1;
+		b.cfg.door_number = "12";
+		dect_base_load(&b, 0);
+		b.prof[0].lce_ring_on_link = 1;
+		b.prof[0].vendor_module = DECT_VENDOR_AVM;
+		b.prof[0].vendor_announce = k < 2u;		/* k 2: it takes the base for another vendor's */
+		dect_base_conn_up(&b, 1, 0);
+		dect_link_set_tx_log(&b.main_link.link, door_keep, NULL);
+		door_n = 0;
+		CHECK_EQ(dect_ctl_parse(line[k], strlen(line[k]), &m), 0);
+		CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
+		CHECK_EQ(dect_base_door_call(&b) != NULL, k == 0);
+		dect_base_ring_tick(&b, 2010);
+		dect_base_ring_tick(&b, 2500);
+		door_drain(&b);
+		CHECK_EQ(cc->state, DECT_CC_ST_CALL_PRESENT);
+		CHECK_EQ(door_n, 1u);
+		CHECK_EQ(door_len[0] > 8u && !memcmp(door_tx[0] + door_len[0] - 8u, esc, 8), k == 0);
+		door_n = 0;
+		dect_base_door_picture(&b, 7, 2600);			/* not ringing yet */
+		dect_cc_rx(cc, alerting, sizeof(alerting));
+		dect_base_bridge_tick(&b, 2700);
+		door_drain(&b);
+		if (k) {
+			CHECK_EQ(door_n, 0u);
+			continue;
+		}
+		CHECK_EQ(door_n, 4u);			/* keys, 0x23, clear, the title */
+		CHECK(door_len[3] == 2u + sizeof(title) && !memcmp(door_tx[3] + 2, title, sizeof(title)));
+		door_n = 0;
+		dect_base_door_picture(&b, 7, 2800);
+		door_drain(&b);
+		CHECK_EQ(door_n, 1u);
+		CHECK(door_tx[0][15] == 0x94u && door_tx[0][17] == 7u && door_tx[0][18] == 0u);
+		door_n = 0;
+		dect_cc_rx(cc, connect, sizeof(connect));
+		dect_base_bridge_tick(&b, 2900);
+		door_drain(&b);
+		CHECK_EQ(door_n, 4u);			/* {CC-CONNECT-ACK}, no picture, the earpiece, keys */
+		CHECK_EQ(cc->state, DECT_CC_ST_ACTIVE);
+		dect_base_door_picture(&b, 8, 3000);	/* too late */
+		CHECK_EQ(door_n, 4u);
+	}
+}
+
+/* Both handsets are rung from the door: the second call is one too, should it take the main ring. */
+static void test_door_call_both(void)
+{
+	static const char *const line[] = { "call-in hs=1 number=12 codec=nb sip=x", "call-in hs=2 number=12 codec=nb sip=x" };
+	struct dect_base b;
+	struct dect_ctl_msg m;
+	struct dect_base_reply r;
+	unsigned k;
+
+	dect_base_init(&b);
+	b.ops = &ops;
+	b.n_hs = 2;
+	b.cfg.two_calls = 1;
+	b.cfg.door_number = "12";
+	for (k = 0; k < 2u; k++) {
+		b.hs[k].slot = (uint8_t)(k + 1u);
+		b.loaded[k] = 1;
+		b.prof[k].vendor_module = DECT_VENDOR_AVM;
+		b.prof[k].vendor_announce = 1;
+	}
+	dect_base_load(&b, 0);
+	for (k = 0; k < 2u; k++) {
+		CHECK_EQ(dect_ctl_parse(line[k], strlen(line[k]), &m), 0);
+		CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
+		CHECK(b.calls[k].id && b.calls[k].door && !b.calls[k].narrow);
+	}
+	CHECK(dect_base_door_call(&b) == &b.calls[0]);
+	b.calls[0].party = DECT_BASE_PARTY_PAGING;		/* as main_ring_swap() leaves them */
+	b.calls[1].party = -1;
+	CHECK(dect_base_door_call(&b) == &b.calls[1]);
+	n_sent = 0;
+}
+
+/* The key "open the door": answered for the far end, the code, and 7 s later the end; while it rings, and in the call. */
+static void test_door_opener(void)
+{
+	static const uint8_t alerting[] = { 0x83, 0x01 }, open_key[] = { 0x83, 0x7b, 0x2c, 0x01, 0x89 };
+	static const uint8_t connect[] = { 0x83, 0x07 };
+	static const uint8_t label[] = { 0x90, 0x0c, 0x0c, 0x1a, 'T', 0xfc, 'r', ' ', 0xf6, 'f', 'f', 'n', 'e', 'n' };
+	static const char line[] = "call-in hs=1 number=12 sip=x";
+	struct dect_base b;
+	struct dect_ctl_msg m;
+	struct dect_base_reply r;
+	struct dect_cc *cc = &b.main_link.link.cc;
+	unsigned talking;
+	uint64_t t;
+
+	for (talking = 0; talking < 2u; talking++) {
+		dect_base_init(&b);
+		b.ops = &ops;
+		b.n_hs = 1;
+		b.hs[0].slot = 1;
+		b.hs[0].cc_fixed_id_len = 5;
+		b.hs[0].cc_port_id_len = 7;
+		b.loaded[0] = 1;
+		b.cfg.door_number = "12";
+		b.cfg.door_code = "1#";
+		dect_base_load(&b, 0);
+		b.prof[0].lce_ring_on_link = 1;
+		b.prof[0].vendor_module = DECT_VENDOR_AVM;
+		b.prof[0].vendor_announce = 1;
+		dect_base_conn_up(&b, 1, 0);
+		dect_link_set_tx_log(&b.main_link.link, door_keep, NULL);
+		CHECK_EQ(dect_ctl_parse(line, strlen(line), &m), 0);
+		CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
+		dect_base_ring_tick(&b, 2010);
+		dect_base_ring_tick(&b, 2500);
+		door_drain(&b);
+		dect_cc_rx(cc, alerting, sizeof(alerting));
+		door_n = 0;
+		dect_base_bridge_tick(&b, 2700);
+		door_drain(&b);
+		CHECK_EQ(door_n, 4u);
+		CHECK(door_n && !memcmp(door_tx[3] + door_len[3] - sizeof(label), label, sizeof(label)));
+		if (talking) {
+			dect_cc_rx(cc, connect, sizeof(connect));
+			dect_base_bridge_tick(&b, 2800);
+			CHECK_EQ(strcmp(event_line, "answered call=1 hs=1\n"), 0);
+			door_drain(&b);
+		}
+		t = 3000;
+		event_line[0] = '\0';
+		dect_cc_rx(cc, open_key, sizeof(open_key));
+		dect_base_bridge_tick(&b, t);
+		if (!talking) {
+			CHECK_EQ(strcmp(event_line, "answered call=1 hs=1\n"), 0);
+			dect_base_bridge_tick(&b, t += 799);
+			CHECK_EQ(strcmp(event_line, "answered call=1 hs=1\n"), 0);
+			dect_base_bridge_tick(&b, t += 1);
+		}
+		CHECK_EQ(strcmp(event_line, "digit call=1 hs=1 d=1\n"), 0);
+		dect_base_bridge_tick(&b, t += 300);
+		CHECK_EQ(strcmp(event_line, "digit call=1 hs=1 d=#\n"), 0);
+		dect_base_bridge_tick(&b, t + 6999);
+		CHECK(cc->state != DECT_CC_ST_RELEASED);
+		dect_base_bridge_tick(&b, t + 7000);
+		CHECK_EQ(cc->state, DECT_CC_ST_RELEASED);
+	}
+}
+
 int main(void)
 {
 	struct dect_base b;
@@ -2720,5 +2914,8 @@ int main(void)
 		CHECK_EQ(b.main_link.link.cc.iwu.handsets[31].terminal_id, 32u);
 		CHECK_EQ(strcmp(b.main_link.link.cc.iwu.handsets[31].name, "DECT 32"), 0);
 	}
+	test_door_call();
+	test_door_call_both();
+	test_door_opener();
 	return CHECK_DONE();
 }
