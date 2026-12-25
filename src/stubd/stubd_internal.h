@@ -288,7 +288,7 @@ struct side_link {
 #ifdef DECT_WITH_VENDOR_AVM
 /* The picture for a door call, see stubd_door.c. */
 struct door {
-	enum { DOOR_OFF, DOOR_CODEC, DOOR_BINDING, DOOR_UP, DOOR_CLOSING } st;
+	enum { DOOR_OFF, DOOR_CODEC, DOOR_BINDING, DOOR_SETTLING, DOOR_UP, DOOR_CLOSING } st;
 	uint64_t at, now;
 	unsigned call;			/* the bridge call it was tried for */
 	uint8_t  handle;
@@ -304,6 +304,9 @@ struct door {
 	int      locked;
 	uint32_t rx_prev;
 	unsigned words, live;		/* for the log */
+	unsigned idle;			/* ... received pairs of flags */
+	uint16_t seen[48];		/* ... the first pairs that changed */
+	unsigned n_seen;
 };
 #endif
 

@@ -322,6 +322,7 @@ struct dect_base_call {
 	/* its key "open the door": the next digit of cfg.door_code, when; past the last, when the call ends */
 	unsigned open_n;
 	uint64_t open_at;	/* 0: not asked for */
+	uint64_t answered_at;
 	int      busy_seen;	/* the CC call existed */
 	int      rang, answered;	/* events sent */
 	uint64_t since;

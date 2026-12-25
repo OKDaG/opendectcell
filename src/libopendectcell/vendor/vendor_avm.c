@@ -41,6 +41,7 @@
 #define AVM_TAG_KEYS_WANTED	0x1Bu	/* base: keys it wants to hear of */
 #define AVM_TAG_MODE		0x1Eu	/* base: 2 leaves the menu, 6 a call */
 #define AVM_TAG_DISPLAY		0x23u	/* base: 1 for the door call, no more is known */
+#define AVM_TAG_ACCEPTED	0x24u	/* base: 0, the call from the door is answered */
 #define AVM_TAG_SOUND		0x22u	/* base: loudspeaker, earpiece, microphone on or off */
 #define AVM_TAG_SELECTED	0x3Fu	/* handset: entry, check value, key, number */
 #define AVM_TAG_SCREEN		0x80u
@@ -726,7 +727,7 @@ static unsigned avm_door_key(uint8_t key)
 static void avm_door(unsigned stage, const char *name, uint16_t id, int opener,
 		     struct dect_iwu_service *act)
 {
-	static const uint8_t keys[] = { 0x8A, 0xA1, 0x8F }, on = 1u,
+	static const uint8_t keys[] = { 0x8A, 0xA1, 0x8F }, on = 1u, off = 0,
 			     clear = 0x0C;
 	static const uint8_t talk_keys[] = { 0x84, 0x85, 0x9B, 0x9C, 0xA5,
 					     0xA6, 0xA7, 0xA8 };
@@ -740,6 +741,9 @@ static void avm_door(unsigned stage, const char *name, uint16_t id, int opener,
 		return;
 	}
 	if (stage == DECT_VENDOR_DOOR_TALK) {
+		/* and one more zero behind the element, as the vendor's host has it */
+		say(act, AVM_TAG_ACCEPTED, &off, 1);
+		act->info[act->n_info - 1u][act->info_len[act->n_info - 1u]++] = 0;
 		show_picture(act, 0xFC);
 		if (opener)
 			show(act, d, (uint8_t)door_text(d, 0x0C, open_it));

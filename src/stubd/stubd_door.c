@@ -16,6 +16,7 @@
 #define DOOR_FLAGS	0x4Fu	/* 0x0230: channel 15, coded (long slot) */
 #define DOOR_CONFIRM_MS	500u	/* as audio_connect_fallback() */
 #define DOOR_CIPHER_MS	2000u	/* ... for the link to be ciphered */
+#define DOOR_SETTLE_MS	1500u	/* ... for the handset's own change */
 #define DOOR_CLOSE_MS	100u	/* from 0x0233 to the speech bind; ours */
 
 static void door_load(struct stubd *s)
@@ -38,7 +39,8 @@ static void door_close(struct stubd *s, uint64_t now)
 {
 	struct door *o = &s->door;
 
-	if (o->st == DOOR_BINDING || o->st == DOOR_UP) {
+	if (o->st == DOOR_BINDING || o->st == DOOR_SETTLING ||
+	    o->st == DOOR_UP) {
 		if (s->base.main_link.active)
 			send_audio_disconnect(s, o->handle);
 		o->st = DOOR_CLOSING;
@@ -46,7 +48,18 @@ static void door_close(struct stubd *s, uint64_t now)
 	}
 }
 
+/* 0x022D, and with it our {IWU-INFO}: both sides have G.722. The handset answers when it has changed. */
 static void door_path_on(struct stubd *s, uint64_t now, const char *why)
+{
+	struct door *o = &s->door;
+
+	dect_base_audio_path(&s->base, o->handle);
+	printf("door: 0x022D on handle %u, %s\n", o->handle, why);
+	o->st = DOOR_SETTLING;
+	o->at = now;
+}
+
+static void door_start(struct stubd *s, uint64_t now, const char *why)
 {
 	struct door *o = &s->door;
 	struct dect_avm_picture pic = { 0 };
@@ -56,7 +69,6 @@ static void door_path_on(struct stubd *s, uint64_t now, const char *why)
 	pic.height = 253;
 	pic.jpeg = o->jpeg;
 	pic.len = o->len;
-	dect_base_audio_path(&s->base, o->handle);
 	if (dect_avm_data_start(&o->data, (uint8_t)dect_base_party_slot(&s->base, -1),
 				(uint16_t)now, &pic, now)) {
 		door_close(s, now);
@@ -66,10 +78,10 @@ static void door_path_on(struct stubd *s, uint64_t now, const char *why)
 	o->locked = 0;
 	o->rx_prev = 0xFFFFFFFFu;
 	o->cur[0] = o->cur[1] = DECT_AVM_DATA_IDLE;
-	o->words = o->live = 0;
+	o->words = o->live = o->idle = o->n_seen = 0;
 	o->st = DOOR_UP;
-	printf("door: data channel on (0x022D on handle %u, %s), picture %u, %zu octets\n",
-	       o->handle, why, o->id, o->len);
+	printf("door: data channel on (%s), picture %u, %zu octets\n",
+	       why, o->id, o->len);
 	fflush(stdout);
 }
 
@@ -87,8 +99,8 @@ int door_confirmed(struct stubd *s, const struct dect_mail *m)
 
 int door_busy(const struct stubd *s)
 {
-	return s->door.st == DOOR_BINDING || s->door.st == DOOR_UP ||
-	       s->door.st == DOOR_CLOSING ||
+	return s->door.st == DOOR_BINDING || s->door.st == DOOR_SETTLING ||
+	       s->door.st == DOOR_UP || s->door.st == DOOR_CLOSING ||
 	       (s->door.st == DOOR_CODEC &&
 		s->base.main_link.link.cc.state == DECT_CC_ST_RINGING);
 }
@@ -115,8 +127,12 @@ void door_frame(struct stubd *s, uint8_t *out, const uint8_t *in)
 			o->locked = 1;
 			o->phase = 0;
 		}
-		if (v != 0x7E7Eu && lane_word_live(v))
+		if (v == 0x7E7Eu)
+			o->idle++;
+		else if (lane_word_live(v))
 			o->live++;
+		if (v != o->rx_prev && o->n_seen < 48u)
+			o->seen[o->n_seen++] = (uint16_t)v;
 		o->rx_prev = v;
 		if (o->phase)
 			dect_avm_data_rx(&o->data, in, 2, o->now);
@@ -140,6 +156,7 @@ out:
 static void door_report(const struct door *o)
 {
 	const struct dect_avm_data *d = &o->data;
+	unsigned k;
 
 	printf("door: picture %u %s%s%s: %u words out, %u live words in, phase %s, "
 	       "%u frames in, %u bad, %u repeats, its space %u, %u pictures left\n",
@@ -147,6 +164,10 @@ static void door_report(const struct door *o)
 	       d->why ? ", " : "", d->why ? d->why : "", o->words, o->live,
 	       o->locked ? "locked" : "not locked", d->rx_frames, d->rx_bad,
 	       d->again, (unsigned)d->space, d->n_ids);
+	printf("door: received %u idle frames; the first pairs that changed:", o->idle);
+	for (k = 0; k < o->n_seen; k++)
+		printf(" %02x%02x", o->seen[k] & 0xFFu, o->seen[k] >> 8);
+	printf("\n");
 	fflush(stdout);
 }
 
@@ -160,7 +181,7 @@ void door_tick(struct stubd *s, uint64_t now)
 
 	o->now = now;
 	if (!rings && o->st != DOOR_OFF) {
-		if (o->st == DOOR_UP)
+		if (o->st == DOOR_UP && !o->shown)
 			door_report(o);
 		if (o->st == DOOR_CODEC)
 			o->st = DOOR_OFF;	/* the change goes on, for the speech */
@@ -193,6 +214,8 @@ void door_tick(struct stubd *s, uint64_t now)
 			    now - o->at < DOOR_CIPHER_MS)
 				return;
 			o->asked = 1;
+			if (dect_cc_codec(cc) == DECT_CC_CODEC_G722)
+				goto bind;
 			if (dect_cc_change_codec(cc)) {
 				printf("door: the codec change could not be asked for\n");
 				o->st = DOOR_OFF;
@@ -206,6 +229,7 @@ void door_tick(struct stubd *s, uint64_t now)
 			o->st = DOOR_OFF;
 			return;
 		}
+bind:
 		o->st = DOOR_BINDING;
 		o->at = now;
 		chip_assign(s, o->handle, DOOR_FLAGS, s->audio.mask, 0, 0);
@@ -215,6 +239,14 @@ void door_tick(struct stubd *s, uint64_t now)
 	case DOOR_BINDING:
 		if (now - o->at >= DOOR_CONFIRM_MS)
 			door_path_on(s, now, "no 0x0242");
+		return;
+	case DOOR_SETTLING:
+		if (!dect_cc_codec_change(cc))
+			door_start(s, now, "in G.722 from the start");
+		else if (dect_cc_codec_change(cc) == 4)
+			door_start(s, now, "the handset changed to G.722");
+		else if (now - o->at >= DOOR_SETTLE_MS)
+			door_start(s, now, "no word of the handset's change");
 		return;
 	case DOOR_UP:
 		if (o->data.state != DECT_AVM_DATA_DONE &&

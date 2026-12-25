@@ -825,10 +825,11 @@ static void test_door_call(void)
 		dect_cc_rx(cc, connect, sizeof(connect));
 		dect_base_bridge_tick(&b, 2900);
 		door_drain(&b);
-		CHECK_EQ(door_n, 4u);			/* {CC-CONNECT-ACK}, no picture, the earpiece, keys */
+		CHECK_EQ(door_n, 6u);	/* {CC-CONNECT-ACK}, the change to G.722, 0x24, no picture, the earpiece, keys */
+		CHECK_EQ(door_tx[1][1], DECT_CC_SERVICE_CHANGE);
 		CHECK_EQ(cc->state, DECT_CC_ST_ACTIVE);
 		dect_base_door_picture(&b, 8, 3000);	/* too late */
-		CHECK_EQ(door_n, 4u);
+		CHECK_EQ(door_n, 6u);
 	}
 }
 
@@ -856,7 +857,7 @@ static void test_door_call_both(void)
 	for (k = 0; k < 2u; k++) {
 		CHECK_EQ(dect_ctl_parse(line[k], strlen(line[k]), &m), 0);
 		CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
-		CHECK(b.calls[k].id && b.calls[k].door && !b.calls[k].narrow);
+		CHECK(b.calls[k].id && b.calls[k].door && b.calls[k].narrow);
 	}
 	CHECK(dect_base_door_call(&b) == &b.calls[0]);
 	b.calls[0].party = DECT_BASE_PARTY_PAGING;		/* as main_ring_swap() leaves them */
@@ -918,9 +919,12 @@ static void test_door_opener(void)
 		dect_base_bridge_tick(&b, t);
 		if (!talking) {
 			CHECK_EQ(strcmp(event_line, "answered call=1 hs=1\n"), 0);
-			dect_base_bridge_tick(&b, t += 799);
+			dect_base_bridge_tick(&b, t += 1999);
 			CHECK_EQ(strcmp(event_line, "answered call=1 hs=1\n"), 0);
 			dect_base_bridge_tick(&b, t += 1);
+		} else {				/* answered at 2800 */
+			CHECK_EQ(strcmp(event_line, ""), 0);
+			dect_base_bridge_tick(&b, t = 4800);
 		}
 		CHECK_EQ(strcmp(event_line, "digit call=1 hs=1 d=1\n"), 0);
 		dect_base_bridge_tick(&b, t += 300);

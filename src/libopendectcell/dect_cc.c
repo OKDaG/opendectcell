@@ -254,6 +254,8 @@ static void queue_release_other(struct dect_cc *cc, uint8_t peer_ti_flag,
 #define CODEC_LAST		0x80u	/* octet c, bit 8: last in the list */
 #define CODEC_NEGOTIATION	0x90u	/* "codec negotiation possible" */
 
+static const uint8_t g726_only[] = { CODEC_NEGOTIATION, CODEC_ID_G726, 0x00,
+				     0x04u | CODEC_LAST };	/* full slot */
 static const uint8_t g722_only[] = { CODEC_NEGOTIATION, CODEC_ID_G722, 0x00,
 				     0x01u | CODEC_LAST };
 
@@ -375,7 +377,7 @@ int dect_cc_setup_id(struct dect_cc *cc, const uint8_t *port_id,
 
 int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 			  size_t port_id_len, const uint8_t *fixed_id,
-			  size_t fixed_id_len, uint8_t signal,
+			  size_t fixed_id_len, uint8_t signal, int wideband,
 			  const uint8_t *esc, size_t esc_len)
 {
 	unsigned idx;
@@ -406,7 +408,8 @@ int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 	/* the escape is 7BH, the codec list 7CH; the vendor's host has them the other way round */
 	if (off)
 		off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
-				      DECT_IE_CODEC_LIST, g722_only,
+				      DECT_IE_CODEC_LIST,
+				      wideband ? g722_only : g726_only,
 				      sizeof(g722_only));
 	if (off)
 		off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
@@ -421,7 +424,7 @@ int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 	cc->service_out = 0;
 	cc->ti_flag = DECT_TI_ORIGINATOR;
 	cc->ti_value = cc->next_ti;
-	cc->chosen_codec = CODEC_ID_G722;
+	cc->chosen_codec = wideband ? CODEC_ID_G722 : CODEC_ID_G726;
 	cc->service_out = 1;
 	cc->service_key = 0;
 	cc->peer_port_id_len = 0;	/* {CC-SERVICE-CHANGE} names it */
@@ -1298,8 +1301,6 @@ void dect_cc_codec_changed(struct dect_cc *cc)
 
 static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 {
-	static const uint8_t g726[] = { CODEC_NEGOTIATION, CODEC_ID_G726, 0x00,
-					0x04u | CODEC_LAST };
 	struct dect_iwu_service act;
 	unsigned idx;
 	uint8_t *b;
@@ -1320,8 +1321,8 @@ static int service_call(struct dect_cc *cc, const uint8_t *esc, size_t n)
 					 DECT_CC_CONNECT);
 		if (off)
 			off = dect_nwk_put_ie(b, DECT_LAPC_MSG_MAX, off,
-					      DECT_IE_CODEC_LIST, g726,
-					      sizeof(g726));
+					      DECT_IE_CODEC_LIST, g726_only,
+					      sizeof(g726_only));
 		if (off) {
 			txq_commit(cc, idx, off);
 			cc->chosen_codec = CODEC_ID_G726;
@@ -1799,8 +1800,8 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			cc->state = DECT_CC_ST_ACTIVE;
 			cc->stats.connected++;
 			/*
-			 * Offered G.722 alone, a FRITZ!Fon C6 answers a door
-			 * call with G.726 (observed 2026-12-25).
+			 * A vendor's service call begins with G.726; its speech
+			 * is to be G.722, as from the phonebook.
 			 */
 			if (cc->service_out && cc->chosen_codec != CODEC_ID_G722)
 				(void)dect_cc_change_codec(cc);
@@ -1845,6 +1846,10 @@ void dect_cc_rx(struct dect_cc *cc, const uint8_t *msg, size_t len)
 			close_unknown(cc, &h);
 			break;
 		}
+		/* the handset has changed the codec too (TS 102 527-1 §7.3.4) */
+		if (cc->codec_change == 3u &&
+		    dect_nwk_find_ie(ies, ies_len, DECT_IE_CODEC_LIST, &n))
+			cc->codec_change = 4;
 		if (!p)
 			break;
 		replies.count = 0;

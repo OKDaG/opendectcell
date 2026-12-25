@@ -212,7 +212,8 @@ struct dect_cc {
 	/*
 	 * That call's change to G.722 (TS 102 527-1 §7.3.4): 1 our
 	 * {CC-SERVICE-CHANGE} is unanswered, 2 accepted, the speech path is
-	 * to switch, 3 done, {IWU-INFO} sent.
+	 * to switch, 3 done, {IWU-INFO} sent, 4 the handset's {IWU-INFO} is
+	 * here.
 	 */
 	uint8_t  codec_change;
 	uint8_t  service_out;	/* dect_cc_setup_service(): a vendor's service call of ours */
@@ -545,12 +546,15 @@ int dect_cc_setup_id(struct dect_cc *cc, const uint8_t *port_id,
 
 /*
  * The same for a vendor's service call from our side: call class "service",
- * the <<SIGNAL>>, G.722 as the only codec and the vendor's escape, no caller
- * identity (its host draws that). From there on an incoming call.
+ * the <<SIGNAL>>, one codec, G.722 or G.726, and the vendor's escape, no caller
+ * identity (its host draws that). From there on an incoming call; from
+ * G.726, G.722 comes with dect_cc_change_codec(), or by itself once it is
+ * answered. Page for G.726 with a full slot: observed on a FRITZ!Fon C6, a change on a link that has
+ * the long slot already is accepted and never completed.
  */
 int dect_cc_setup_service(struct dect_cc *cc, const uint8_t *port_id,
 			  size_t port_id_len, const uint8_t *fixed_id,
-			  size_t fixed_id_len, uint8_t signal,
+			  size_t fixed_id_len, uint8_t signal, int wideband,
 			  const uint8_t *esc, size_t esc_len);
 
 /*

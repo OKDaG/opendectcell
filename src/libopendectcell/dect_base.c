@@ -1218,7 +1218,8 @@ void dect_base_ring_setup(struct dect_base *b, uint64_t now, const char *why)
 						b->rec.cc_port_id_len,
 						b->rec.cc_fixed_id,
 						b->rec.cc_fixed_id_len,
-						DECT_SIGNAL_ALERT_PATTERN1, esc,
+						DECT_SIGNAL_ALERT_PATTERN1,
+						!dect_base_ring_narrow(b), esc,
 						n)) {
 			dect_base_ring_callinfo(b, 0);
 			b->ring.state = DECT_BASE_RING_DONE;
@@ -2986,7 +2987,7 @@ void dect_base_door_picture(struct dect_base *b, uint16_t id, uint64_t now)
  * for each digit later; pressed again, it sends the code again
  * ([CR 7490/A-0029 §3.5]).
  */
-#define DOOR_ANSWER_MS	800u	/* the far end's speech path is up; ours */
+#define DOOR_ANSWER_MS	2000u	/* the far end's speech path is up; ours */
 #define DOOR_DIGIT_MS	300u	/* from digit to digit; ours */
 
 static void door_keys_tick(struct dect_base *b, struct dect_base_call *c,
@@ -3005,13 +3006,15 @@ static void door_keys_tick(struct dect_base *b, struct dect_base_call *c,
 	if (what == DECT_VENDOR_DOOR_SPEAKER && cc->state == DECT_CC_ST_ACTIVE)
 		door_show(b, c, DECT_VENDOR_DOOR_SPEAKER, 0, now);
 	if (what == DECT_VENDOR_DOOR_OPEN && code && *code) {
-		c->open_at = now;
-		c->open_n = 0;
 		if (!c->answered) {
 			c->answered = 1;
-			c->open_at = now + DOOR_ANSWER_MS;
+			c->answered_at = now;
 			dect_base_call_event(b, c, "answered", NULL, NULL);
 		}
+		c->open_n = 0;
+		c->open_at = c->answered_at + DOOR_ANSWER_MS;
+		if (c->open_at < now)
+			c->open_at = now;
 	}
 	if (!c->open_at || now < c->open_at)
 		return;
@@ -3107,6 +3110,7 @@ void dect_base_bridge_tick(struct dect_base *b, uint64_t now)
 			if (!c->answered && cc->state == DECT_CC_ST_ACTIVE &&
 			    party_auth_ok(b, c->party)) {
 				c->answered = 1;
+				c->answered_at = now;
 				dect_base_log(b, "bridge: call %u answered on "
 					      "DECT %u", c->id,
 					      dect_base_party_slot(b, c->party));
@@ -3309,8 +3313,8 @@ static void call_in(struct dect_base *b, const struct dect_ctl_msg *m,
 	c->door = !intern && num && *num && b->cfg.door_number &&
 		  !strcmp(num, b->cfg.door_number) && b->prof[t].vendor_announce &&
 		  vendor_of(b, t) && vendor_of(b, t)->door_escape;
-	if (c->door)				/* the picture needs the long slot */
-		c->narrow = 0;
+	if (c->door)		/* a full slot first, see dect_cc_setup_service() */
+		c->narrow = 1;
 	if (wp != DECT_BASE_PARTY_NONE) {
 		if (dect_base_call_waiting(b, c, wp, &clip, now)) {
 			c->id = 0;

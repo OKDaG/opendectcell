@@ -113,6 +113,11 @@ static void confirm(void)
 	m.param[0] = 2;
 	m.param[1] = 0x0F;
 	CHECK_EQ(door_confirmed(&s, &m), 1);
+	CHECK(door_busy(&s) && !door_up(&s));
+	door_tick(&s, stubd_test_ms);
+	CHECK(!door_up(&s));
+	s.base.main_link.link.cc.codec_change = 4;		/* the handset's {IWU-INFO} */
+	door_tick(&s, stubd_test_ms);
 }
 
 /* 8 frames a millisecond both ways until the picture is there or the time is up. */
@@ -193,6 +198,9 @@ static void test_answered_meanwhile(void)
 	door_tick(&s, stubd_test_ms += 499);
 	CHECK(!door_up(&s));
 	door_tick(&s, stubd_test_ms += 1);			/* no 0x0242 */
+	door_tick(&s, stubd_test_ms += 1499);
+	CHECK(!door_up(&s));
+	door_tick(&s, stubd_test_ms += 1);			/* no {IWU-INFO} */
 	CHECK(door_up(&s));
 	(void)play(0, 300);
 	CHECK(door_up(&s));
