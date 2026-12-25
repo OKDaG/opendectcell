@@ -10,6 +10,7 @@ them with `python3 -I`.
 |---|---|
 | [dect-fw-extract.py](dect-fw-extract.py) | Takes the DECT chip firmware out of an official FRITZ!OS image, checks it against the builds openDECTcell knows, and prints the commands that copy it to the box. See [docs/install.md](../docs/install.md), step 3 |
 | [sqfs_be.py](sqfs_be.py) | SquashFS reader used by `dect-fw-extract.py` |
+| [door-picture.sh](door-picture.sh) | Fetches a door station's JPEG and cuts it to 240x253 for a FRITZ!Fon; `dect-stubd -a doorget=` runs it for a door call. On the box; needs `libjpeg-turbo-utils` |
 
 ## For releases
 

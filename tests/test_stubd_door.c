@@ -275,11 +275,64 @@ static void test_no_picture(void)
 	unlink(pic_file);
 }
 
+/* -a doorget=: the program runs once for the call, its picture is sent; it fails, or hangs: no picture, and never the last one. */
+static void test_fetch(void)
+{
+	static const char prog[] = "build/test_stubd_door.sh";
+	static const char *const what[] = { "printf '\\377\\330new' > \"$1\"", "exit 1", "exec sleep 60" };
+	unsigned k, i;
+
+	for (k = 0; k < 3u; k++) {
+		FILE *f = fopen(prog, "w");
+
+		CHECK(f != NULL);
+		if (!f)
+			return;
+		fprintf(f, "#!/bin/sh\n%s\n", what[k]);
+		fclose(f);
+		CHECK_EQ(chmod(prog, 0700), 0);
+		write_picture(100);
+		ringing();
+		s.audio.door_get = prog;
+		s.base.main_link.link.cc.state = DECT_CC_ST_CALL_PRESENT;	/* it does not ring yet */
+		door_tick(&s, stubd_test_ms);
+		CHECK(s.door.pid > 0);
+		s.base.main_link.link.cc.state = DECT_CC_ST_RINGING;
+		door_tick(&s, stubd_test_ms);
+		for (i = 0; k < 2u && s.door.pid && i < 500u; i++) {
+			(void)poll(NULL, 0, 10);
+			door_tick(&s, stubd_test_ms);
+		}
+		if (k == 2u) {
+			door_tick(&s, stubd_test_ms += 7999);
+			CHECK(s.door.pid > 0);
+			door_tick(&s, stubd_test_ms += 1);
+			for (i = 0; s.door.pid && i < 500u; i++) {
+				(void)poll(NULL, 0, 10);
+				door_tick(&s, stubd_test_ms);
+			}
+		}
+		CHECK_EQ(s.door.pid, 0);
+		door_tick(&s, stubd_test_ms);
+		CHECK_EQ(s.door.len, k ? 0u : 5u);
+		CHECK_EQ(door_busy(&s), k == 0);
+		if (k == 2u)
+			continue;	/* 8 s on, it would be fetched anew */
+		/* the same call, answered by the other handset: not fetched again */
+		s.base.calls[0].id = 6;
+		door_tick(&s, stubd_test_ms);
+		CHECK_EQ(s.door.pid, 0);
+	}
+	unlink(prog);
+	unlink(pic_file);
+}
+
 int main(void)
 {
 	test_picture_arrives();
 	test_answered_meanwhile();
 	test_codec_change();
 	test_no_picture();
+	test_fetch();
 	return CHECK_DONE();
 }

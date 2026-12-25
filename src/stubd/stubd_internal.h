@@ -291,6 +291,10 @@ struct door {
 	enum { DOOR_OFF, DOOR_CODEC, DOOR_BINDING, DOOR_SETTLING, DOOR_UP, DOOR_CLOSING } st;
 	uint64_t at, now;
 	unsigned call;			/* the bridge call it was tried for */
+	unsigned got;			/* ... and fetched for */
+	pid_t    pid;			/* door_get at work, 0: not */
+	uint64_t pid_at, fetched;	/* it was started; for the last call */
+	int      got_ok;
 	uint8_t  handle;
 	uint16_t id;			/* of the last picture */
 	int      asked;			/* for the change to G.722 */
@@ -952,6 +956,7 @@ struct stubd {
 		const char *line_name;	/* -a linename=NAME, "Line 1" */
 		const char *door_number;	/* -a door=NUMBER, the door station */
 		const char *door_code;	/* -a dooropen=DIGITS, what opens it */
+		const char *door_get;	/* -a doorget=PROGRAM, writes door_pic */
 		const char *door_pic;	/* -a doorpic=FILE, its picture */
 		int      no_ctl;	/* -a noctl */
 		/*

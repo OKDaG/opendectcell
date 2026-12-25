@@ -16,7 +16,7 @@ static const char *const audio_word_keys[] = {
 	"statefile", "profiles", "ctl", "linename", "remote", "sockgroup",
 	"clip", "memdump", "latemail", "timesync", "codeclist", "infoie",
 	"lane2", "lane3", "cnip", "rfpicheck", "door", "doorpic",
-	"dooropen",
+	"dooropen", "doorget",
 };
 
 static int audio_word_key(const char *key, size_t klen)
@@ -334,6 +334,7 @@ int parse_audio(struct audio_cfg *a, const char *spec)
 			a->line_name = name;
 		} else if ((klen == 4 && !memcmp(key, "door", 4)) ||
 			   (klen == 7 && !memcmp(key, "doorpic", 7)) ||
+			   (klen == 7 && !memcmp(key, "doorget", 7)) ||
 			   (klen == 8 && !memcmp(key, "dooropen", 8))) {
 			char *text = audio_value(eq, spec);
 
@@ -343,6 +344,8 @@ int parse_audio(struct audio_cfg *a, const char *spec)
 				a->door_number = text;
 			else if (klen == 8)
 				a->door_code = text;
+			else if (key[4] == 'g')
+				a->door_get = text;
 			else
 				a->door_pic = text;
 		} else if (eq && klen == 9 && !memcmp(key, "rfpicheck", 9)) {
@@ -570,6 +573,8 @@ void usage(void)
 		"           dooropen=DIGITS sent to it as touch tones by the key\n"
 		"                     \"open the door\", e.g. 1#\n"
 		"           doorpic=FILE the JPEG for it, 240x253, read at each call\n"
+		"           doorget=PROGRAM run at each such call, with FILE as its\n"
+		"                     argument, to write it (tools/door-picture.sh)\n"
 		"           profiles=DIR  where the handset profiles are read from\n"
 		"                     (default /etc/opendectcell/profiles)\n"
 		"           ring=MS calls the handset MS ms after start-up: page\n"
