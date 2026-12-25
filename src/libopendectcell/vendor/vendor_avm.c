@@ -38,11 +38,11 @@
 #define AVM_TAG_DIALLING	0x8Fu
 #define AVM_TAG_EVENT		0x94u
 /* in a service call, {CC-SETUP} and {CC-INFO} */
-#define AVM_TAG_KEYS		0x1Au	/* base: keys the handset leaves to it */
-#define AVM_TAG_KEYS_WANTED	0x1Bu	/* base: keys it wants to hear of */
-#define AVM_TAG_MODE		0x1Eu	/* base: 2 leaves the menu, 6 a call */
+#define AVM_TAG_KEYS		0x1Au	/* base: keys the handset acts on itself ([CR 7490/A-0031 §A.2]) */
+#define AVM_TAG_KEYS_WANTED	0x1Bu	/* base: keys the handset reports to us */
+#define AVM_TAG_MODE		0x1Eu	/* base: 2 leaves the menu, 6 a call, 7 every key to us */
 #define AVM_TAG_DISPLAY		0x23u	/* base: 1 for the door call, no more is known */
-#define AVM_TAG_ACCEPTED	0x24u	/* base: 0, the call from the door is answered */
+#define AVM_TAG_ACCEPTED	0x24u	/* base: 0, answered; the cradle ends the call (key 0x81) */
 #define AVM_TAG_SOUND		0x22u	/* base: loudspeaker, earpiece, microphone on or off */
 #define AVM_TAG_SELECTED	0x3Fu	/* handset: entry, check value, key, number */
 #define AVM_TAG_SCREEN		0x80u
@@ -841,7 +841,7 @@ static void draw_inbox(struct dect_vendor_hs *v, struct dect_iwu_service *act)
 
 static void list_open(struct dect_vendor_hs *v, struct dect_iwu_service *act, uint8_t list)
 {
-	/* the menu's mode; the keys it leaves to us as in the vendor's {CC-CONNECT} */
+	/* every key to us but two, as in the vendor's {CC-CONNECT} */
 	static const uint8_t menu[] = { 0x81, 0x0B, 0x74, AVM_TAG_MODE, 0x01, 0x07,
 					AVM_TAG_KEYS, 0x02, 0x8A, 0xA1 };
 
