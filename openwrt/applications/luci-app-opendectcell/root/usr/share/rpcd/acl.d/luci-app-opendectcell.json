@@ -22,6 +22,7 @@
 				"/tmp/run/opendectcell/cell-link.json": [ "read" ],
 				"/usr/sbin/dect-cell": [ "list" ],
 				"/usr/share/opendectcell/carddav.uc": [ "list" ],
+				"/usr/share/opendectcell/door-picture.sh": [ "list" ],
 				"/var/run/opendectcell/carddav.json": [ "read" ],
 				"/tmp/run/opendectcell/carddav.json": [ "read" ],
 				"/var/run/opendectcell/carddav-books.json": [ "read" ],

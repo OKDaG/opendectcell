@@ -35,6 +35,9 @@
  * Phonebook (package opendectcell-carddav, 'config carddav'): the handsets'
  * Contact List from a CardDAV address book, both ways; shown only when the
  * package is installed, with the last sync's result from carddav.json.
+ *
+ * Door station (package opendectcell-door, 'config door'): whose call rings a
+ * FRITZ!Fon with the camera's picture and a key that opens the door.
  */
 var STATE = '/var/run/opendectcell/state.json';
 var VOIP = '/var/run/opendectcell-sip/voip.json';
@@ -47,6 +50,7 @@ var LINK = '/var/run/opendectcell/cell-link.json';
 var CARDDAV = '/usr/share/opendectcell/carddav.uc';
 var CARDDAV_STATE = '/var/run/opendectcell/carddav.json';
 var CARDDAV_BOOKS = '/var/run/opendectcell/carddav-books.json';
+var DOOR = '/usr/share/opendectcell/door-picture.sh';
 var UI_DIR = '/var/run/opendectcell-ui/';	/* root-only, made by the service: where the browser hands files over */
 var CARDDAV_REQ = UI_DIR + 'opendectcell-carddav-discover.json';
 var FW = '/usr/share/opendectcell/firmware.sh';
@@ -1102,7 +1106,8 @@ return view.extend({
 			L.resolveDefault(fs.stat(CARDDAV), null),
 			L.resolveDefault(fs.read(CARDDAV_STATE), ''),
 			L.resolveDefault(fs.read(CARDDAV_BOOKS), ''),
-			readFw()
+			readFw(),
+			L.resolveDefault(fs.stat(DOOR), null)
 		]).then(function(r) {
 			var st = r[1], profiles = r[2], voip = r[4];
 
@@ -1128,7 +1133,9 @@ return view.extend({
 				/* the section the Phonebook options live in */
 				if (r[8] && !uci.get('opendectcell', 'carddav'))
 					uci.add('opendectcell', 'carddav', 'carddav');
-				return [ st, profiles, choices, r[3], voip, r[5], r[6], r[7], r[8], cd, found, r[11] ];
+				if (r[12] && !uci.get('opendectcell', 'door'))
+					uci.add('opendectcell', 'door', 'door');
+				return [ st, profiles, choices, r[3], voip, r[5], r[6], r[7], r[8], cd, found, r[11], r[12] ];
 			});
 		});
 	},
@@ -1166,6 +1173,8 @@ return view.extend({
 		s.tab('voip', _('VoIP Profiles'));
 		if (data[8])
 			s.tab('phonebook', _('Phonebook'));
+		if (data[12])
+			s.tab('door', _('Door station'));
 		s.tab('firmware', _('Firmware'));
 		s.tab('advanced', _('Advanced'));
 
@@ -1672,6 +1681,39 @@ return view.extend({
 						b.error ? b.error : _('%d contacts').format(b.contacts))));
 				})));
 			};
+		}
+
+		/* Door station */
+		if (data[12]) {
+			o = s.taboption('door', form.DummyValue, '_door_intro');
+			o.rawhtml = true;
+			o.default = E('p', {}, _('A door station with a camera that calls over a VoIP profile. A FRITZ!Fon with its own model setting rings with the picture and a key that opens the door; other handsets ring as for any call.'));
+			o = s.taboption('door', form.Flag, '_door_enabled', _('Use a door station'));
+			o.cfgvalue = function() { return uci.get('opendectcell', 'door', 'enabled') || '0'; };
+			o.write = function(sid, v) { uci.set('opendectcell', 'door', 'enabled', v); };
+			o.remove = function() { uci.set('opendectcell', 'door', 'enabled', '0'); };
+			[
+				[ 'number', _('Its number'),
+				  _('The number the door station calls from, exactly as it arrives here, e.g. **620 for an internal number of a FRITZ!Box.'),
+				  /^[0-9A-Za-z*#+._-]{1,32}$/, _('Digits, letters and * # + . _ - only') ],
+				[ 'url', _('Picture address'),
+				  _('Where the camera serves a single JPEG without a login; fetched anew at each call. Empty: no picture.'),
+				  /^https?:\/\/[^\s\/@"'<>]+(\/[^\s"'<>]*)?$/, _('An http:// or https:// address without user name and password') ],
+				[ 'open', _('Keys that open the door'),
+				  _('Sent as touch tones when "open the door" is pressed, e.g. 1#. Empty: the handset offers no such key. A second door: type its digits during the call.'),
+				  /^[0-9*#]{1,16}$/, _('Digits, * and # only') ]
+			].forEach(function(f) {
+				o = s.taboption('door', form.Value, '_door_' + f[0], f[1], f[2]);
+				o.depends('_door_enabled', '1');
+				o.retain = true;	/* switched off, the settings stay */
+				o.cfgvalue = function() { return uci.get('opendectcell', 'door', f[0]); };
+				o.write = function(sid, v) { uci.set('opendectcell', 'door', f[0], v); };
+				o.remove = function() { uci.unset('opendectcell', 'door', f[0]); };
+				o.rmempty = f[0] != 'number';
+				o.validate = function(sid, v) {
+					return !v || f[3].test(v) ? true : f[4];
+				};
+			});
 		}
 
 		/* Firmware */

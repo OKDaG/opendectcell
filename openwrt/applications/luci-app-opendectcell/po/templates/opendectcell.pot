@@ -1847,3 +1847,51 @@ msgstr ""
 #: htdocs/luci-static/resources/view/opendectcell/settings.js:1464
 msgid "Further dect-stubd -a options, comma-separated, for developers. They follow the service's own, so a key set here wins."
 msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1177
+msgid "Door station"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1690
+msgid "A door station with a camera that calls over a VoIP profile. A FRITZ!Fon with its own model setting rings with the picture and a key that opens the door; other handsets ring as for any call."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1691
+msgid "Use a door station"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1696
+msgid "Its number"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1697
+msgid "The number the door station calls from, exactly as it arrives here, e.g. **620 for an internal number of a FRITZ!Box."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1698
+msgid "Digits, letters and * # + . _ - only"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1699
+msgid "Picture address"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1700
+msgid "Where the camera serves a single JPEG without a login; fetched anew at each call. Empty: no picture."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1701
+msgid "An http:// or https:// address without user name and password"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1702
+msgid "Keys that open the door"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1703
+msgid "Sent as touch tones when \"open the door\" is pressed, e.g. 1#. Empty: the handset offers no such key. A second door: type its digits during the call."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1704
+msgid "Digits, * and # only"
+msgstr ""

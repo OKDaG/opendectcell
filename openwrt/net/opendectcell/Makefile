@@ -15,7 +15,8 @@ PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=ctandi <amo@ct.de>
 
 PKG_BUILD_DEPENDS:=PACKAGE_opendectcell-baresip:baresip PACKAGE_opendectcell-cell:mbedtls
-PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_opendectcell-baresip CONFIG_PACKAGE_opendectcell-cell
+PKG_CONFIG_DEPENDS:=CONFIG_PACKAGE_opendectcell-baresip CONFIG_PACKAGE_opendectcell-cell \
+	CONFIG_PACKAGE_opendectcell-door
 PKG_BUILD_PARALLEL:=1
 
 include $(INCLUDE_DIR)/package.mk
@@ -112,6 +113,20 @@ define Package/opendectcell-carddav/description
   (config carddav) or in LuCI, Network > DECT.
 endef
 
+define Package/opendectcell-door
+  $(call Package/opendectcell/Default)
+  TITLE:=opendectcell door station with a camera, for a FRITZ!Fon
+  DEPENDS:=+opendectcell +libjpeg-turbo-utils
+endef
+
+define Package/opendectcell-door/description
+  A call from a door station rings a FRITZ!Fon with the camera's picture
+  and a key that opens the door. Fetches the picture and cuts it to the
+  handset's size; selecting it builds dect-stubd with the module for AVM
+  handsets. Configured in /etc/config/opendectcell (config door) or in LuCI,
+  Network > DECT.
+endef
+
 define KernelPackage/opendectcell-ipq40xx
   SUBMENU:=Voice over IP
   TITLE:=FRITZ!Box 7520/7530 DECT chip control and PCM/TDM
@@ -173,6 +188,7 @@ define Build/Compile
 		CFLAGS="$(TARGET_CPPFLAGS) $(TARGET_CFLAGS) -std=c11 -Wall -Wextra" \
 		LDFLAGS="$(TARGET_LDFLAGS)" \
 		VERSION="$(PKG_VERSION)" \
+		$(if $(CONFIG_PACKAGE_opendectcell-door),VENDOR=avm) \
 		build/dect-stubd build/dect-fwload
 	$(if $(CONFIG_PACKAGE_opendectcell-baresip),$(call Build/Compile/baresip))
 	$(if $(CONFIG_PACKAGE_opendectcell-cell),+$(MAKE) -C $(PKG_BUILD_DIR) \
@@ -238,9 +254,15 @@ define Package/opendectcell-carddav/install
 	$(INSTALL_BIN) ./files/carddav.uc $(1)/usr/share/opendectcell/carddav.uc
 endef
 
+define Package/opendectcell-door/install
+	$(INSTALL_DIR) $(1)/usr/share/opendectcell
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/tools/door-picture.sh $(1)/usr/share/opendectcell/
+endef
+
 $(eval $(call BuildPackage,opendectcell-baresip))
 $(eval $(call BuildPackage,opendectcell-cell))
 $(eval $(call BuildPackage,opendectcell-carddav))
+$(eval $(call BuildPackage,opendectcell-door))
 $(eval $(call BuildPackage,opendectcell-fritz7362sl))
 $(eval $(call KernelPackage,opendectcell-ipq40xx))
 $(eval $(call KernelPackage,opendectcell-lantiq))
