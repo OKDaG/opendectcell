@@ -16,7 +16,7 @@ static const char *const audio_word_keys[] = {
 	"statefile", "profiles", "ctl", "linename", "remote", "sockgroup",
 	"clip", "memdump", "latemail", "timesync", "codeclist", "infoie",
 	"lane2", "lane3", "cnip", "rfpicheck", "door", "doorpic",
-	"dooropen", "doorget",
+	"dooropen", "doorget", "basename",
 };
 
 static int audio_word_key(const char *key, size_t klen)
@@ -332,6 +332,12 @@ int parse_audio(struct audio_cfg *a, const char *spec)
 			if (!name)
 				return -1;
 			a->line_name = name;
+		} else if (eq && klen == 8 && !memcmp(key, "basename", 8)) {
+			char *name = audio_value(eq, spec);
+
+			if (!name)
+				return -1;
+			a->fp_name = name;
 		} else if ((klen == 4 && !memcmp(key, "door", 4)) ||
 			   (klen == 7 && !memcmp(key, "doorpic", 7)) ||
 			   (klen == 7 && !memcmp(key, "doorget", 7)) ||
@@ -582,6 +588,8 @@ void usage(void)
 		"           rfpicheck=HEX10 compare the RFPI the chip reports in\n"
 		"                     0xF601 with these 5 bytes and log only the\n"
 		"                     verdict (B0)\n"
+		"           basename=TEXT the base's name, at most 17 characters,\n"
+		"                     broadcast while registration is open\n"
 		"           door=NUMBER a call from this number is the door station's:\n"
 		"                     a handset whose vendor module knows door calls\n"
 		"                     is rung with one (VENDOR=avm)\n"

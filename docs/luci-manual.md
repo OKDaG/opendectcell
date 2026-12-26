@@ -86,6 +86,7 @@ the box is a cell of a controller, the page looks different: see
 | **Collect dialled digits** | on | The base waits until the number is complete before it connects the call. Needed for handsets that send the digits one by one as you press them |
 | **Dialling pause** | 3000 ms | Shown when *Collect dialled digits* is on: how long after the last digit the number counts as complete. Range 1000-10000 ms |
 | **Time update interval** | 24 h | Hours between sending the date and time to all handsets. Each handset also gets it whenever it reports in; 0 sends it only then. The box's own clock must be right (NTP) |
+| **Name of the base** | empty | Some handsets show it in their list of bases (a FRITZ!Fon, which otherwise says "Basis" and a number). Up to 17 letters, digits, spaces and `. _ - !`. It is sent only while registration is open: after a change open the registration window once |
 | **Controller** | - | A *Make this box a cell…* button, only with the `opendectcell-cell` package: see [section 4](#4-cell-mode-the-box-as-a-controllers-cell) |
 
 ### 2.2 Handsets
@@ -575,7 +576,7 @@ reboot and a firmware upgrade (sysupgrade keeps them). For the command line:
 
 | Page field | UCI option |
 |---|---|
-| General | `opendectcell.main.enabled`, `.cipher`, `.locauth`, `.wideband`, `.twocalls`, `.overlap`, `.dialwait`, `.time_update` |
+| General | `opendectcell.main.enabled`, `.cipher`, `.locauth`, `.wideband`, `.twocalls`, `.overlap`, `.dialwait`, `.time_update`, `.base_name` |
 | Registration | `opendectcell.main.pin`, `.pin_length`, `.regwindow`, `.registration` |
 | A handset's lines and settings | `config handset 'dect<N>'`: `option slot`, `option line1`, `option line2`, `list override 'key=value'` |
 | A VoIP profile | `config voip 'voip<N>'`: `name`, `line_name`, `display`, `user`, `authuser`, `password`, `domain`, `register`, `regint`, `transport`, `outbound`, `outbound2`, `sipnat`, `medianat`, `stunserver`, `stunuser`, `stunpass`, `rtpkeep`, `media_auto`, `codec`, `ptime`, `dtmf`, `rel100`, `mwi`, `transfer`, `enc_auto`, `mediaenc`, `extra` |

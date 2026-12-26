@@ -445,6 +445,11 @@ struct dect_base_cfg {
 	const char *door_number;
 	const char *door_code;	/* the digits that open the door, NULL: none */
 	const char *line_name;	/* Line 1's default name, NULL: "Line 1" (S3x) */
+	/*
+	 * The base's name, broadcast while the registration window is open;
+	 * a handset may show it in its list of bases. NULL or empty: none.
+	 */
+	const char *fp_name;
 	/* codeclist=: a <<CODEC-LIST>> for FP-originated SETUPs (S3z) */
 	uint8_t  codeclist[31];
 	size_t   codeclist_len;
@@ -1498,6 +1503,14 @@ uint8_t dect_base_reg_policy(const struct dect_base *b);
  */
 void dect_base_reg_window(struct dect_base *b, int open, unsigned secs,
 			  uint64_t now, const char *why);
+/*
+ * The parameters of the mail that opens it (0x022B), with the base's name
+ * (cfg.fp_name) if it has one: the chip broadcasts them as {CLMS-FIXED}
+ * until the window closes (TS 102 527-3 §7.10.1.3.2). Their number.
+ */
+#define DECT_BASE_FP_NAME_MAX	17u	/* octets: what fits into a {CLMS-FIXED} */
+size_t dect_base_reg_token(const struct dect_base *b,
+			   uint8_t out[3u + DECT_BASE_FP_NAME_MAX]);
 /* The main link's CC entity, fresh: per connection, and on a promotion. */
 void dect_base_main_cc_setup(struct dect_base *b);
 /*

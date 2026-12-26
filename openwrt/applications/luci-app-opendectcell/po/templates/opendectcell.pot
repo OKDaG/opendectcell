@@ -1895,3 +1895,15 @@ msgstr ""
 #: htdocs/luci-static/resources/view/opendectcell/settings.js:1704
 msgid "Digits, * and # only"
 msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1222
+msgid "Name of the base"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1223
+msgid "Some handsets show it in their list of bases. Sent while registration is open, so after a change open the registration window once near the handsets. Empty: none."
+msgstr ""
+
+#: htdocs/luci-static/resources/view/opendectcell/settings.js:1226
+msgid "Up to 17 letters, digits, spaces and . _ - !"
+msgstr ""

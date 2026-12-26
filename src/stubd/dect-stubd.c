@@ -1288,9 +1288,19 @@ int main(int argc, char **argv)
 		 * Registration open ('A') only when asked (-a regopen): nothing
 		 * enrols unless we mean it to. Closed is 0x022C 01.
 		 */
-		if (s.audio.reg_open)
-			s.xmail[s.n_xmail++] = "0x22:0x02:0x022b:41";	/* 'A': open reg */
-		else
+		if (s.audio.reg_open) {			/* 'A': open reg */
+			static char spec[20 + 2 * (3 + DECT_BASE_FP_NAME_MAX)];
+			uint8_t tok[3 + DECT_BASE_FP_NAME_MAX];
+			size_t n, k;
+			int at = snprintf(spec, sizeof(spec), "0x22:0x02:0x022b:");
+
+			s.base.cfg.fp_name = s.audio.fp_name;
+			n = dect_base_reg_token(&s.base, tok);
+			for (k = 0; k < n; k++)
+				at += snprintf(spec + at, sizeof(spec) - (size_t)at,
+					       "%02x", tok[k]);
+			s.xmail[s.n_xmail++] = spec;
+		} else
 			s.xmail[s.n_xmail++] = "0x22:0x02:0x022c:01";	/* closed */
 	}
 	if (optind != argc || (s.cell_mode && s.do_register)) {
@@ -1346,6 +1356,7 @@ int main(int argc, char **argv)
 	s.base.cfg.ring_on_link = s.audio.ring_link;
 	s.base.cfg.pin = s.pin;
 	s.base.cfg.line_name = s.audio.line_name;
+	s.base.cfg.fp_name = s.audio.fp_name;
 	s.base.cfg.door_number = s.audio.door_number;
 	s.base.cfg.door_code = s.audio.door_code;
 	memcpy(s.base.cfg.codeclist, s.audio.codeclist, s.audio.codeclist_len);

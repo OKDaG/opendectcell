@@ -1317,7 +1317,7 @@ using it, GAP §14.4.1 note).
 
 | ID | Variation | Spec | Why | Ours today | Check | Rank |
 |---|---|---|---|---|---|---|
-| D-FPN-01 | Broadcast an FP name during registration mode | P3 §7.10.1.3.2, Tables 77-79; NWK §7.7.29 | [spec] a Part 3 handset in search mode shows the name; without it "Unknown" or the RFPI (note 2). We found no chip mail for the {CLMS-FIXED} data sections (no hit in `src/`); area A | chip (not set by us) | eye | B |
+| D-FPN-01 | Broadcast an FP name during registration mode | P3 §7.10.1.3.2, Tables 77-79; NWK §7.7.29 | [spec] a Part 3 handset in search mode shows the name; without it "Unknown" or the RFPI (note 2). The mail that opens registration (`0x022B`) carries it, `[CR 7490/A-0032 §2]`; area A | default: none; `basename=` sets it | eye | B |
 | D-FPN-02 | Idle label from the terminal identity number ("DECT n") | GAP §14.4.2; Table 130 | [spec] derived from the TPUI we assign; we assign from the slot (`tpui_cfg_for_slot`); the number and the label can disagree with the Internal Names List numbers | default | eye | B |
 | D-FPN-03 | Name of the system in the DECT System Settings List (firmware, EEPROM, hardware version fields) | P3 §7.4.11.3.9-.11 | [obs: dect_iwu.h] "A Gigaset considers itself synchronised with a base once it has read" its lists; we serve firmware and EEPROM versions, not hardware | default (`dect_iwu.c`, fields 09H, 0AH) | eye | C |
 

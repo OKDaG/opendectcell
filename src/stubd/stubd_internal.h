@@ -998,6 +998,7 @@ struct stubd {
 		const char *profile_dir;	/* -a profiles=DIR */
 		const char *ctl_path;	/* -a ctl=PATH, the control socket */
 		const char *line_name;	/* -a linename=NAME, "Line 1" */
+		const char *fp_name;	/* -a basename=TEXT, the base's name */
 		const char *door_number;	/* -a door=NUMBER, the door station */
 		const char *door_code;	/* -a dooropen=DIGITS, what opens it */
 		const char *door_get;	/* -a doorget=PROGRAM, writes door_pic */
