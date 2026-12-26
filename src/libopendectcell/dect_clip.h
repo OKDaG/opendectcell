@@ -150,6 +150,14 @@ int dect_clip_set_name(struct dect_clip *id, const char *name,
 		       enum dect_clip_screening scr);
 
 /*
+ * The UTF-8 name as ISO 8859-1, one octet per character ('?' for what that
+ * set has not), for a handset that reads names so whatever the used alphabet
+ * says (profile key cc.name.alphabet = latin1). Declared as the DECT
+ * alphabet, the only 8-bit one there is. A name that is not UTF-8 stays.
+ */
+void dect_clip_name_latin1(struct dect_clip *id);
+
+/*
  * Append CALLING-PARTY-NUMBER at out+off, as
  *
  *	6C  (2+N)  (ext=0 | TON | NPI)  (ext=1 | pres | screening)  number[N]

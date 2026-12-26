@@ -14,6 +14,9 @@ source = "FRITZ!Box 7490 (OpenWrt 25.12.6, STUB 07.63), 2026-12-17; [CR 7490/A-0
 # source: G.722, audio both ways.
 # source: Only tested on the 7490.
 lce.ring_on_link = setup
+# source: The C6 reads a caller's name one octet per character: a UTF-8 name showed its umlaut wrong (observed 2026-12-26, 7490,
+# source: one C6). The vendor's texts for it are ISO 8859-1 ([CR 7490/A-0030] section 3.4).
+cc.name.alphabet = latin1
 # source: The vendor's own messages (acknowledgement, name, contacts changed): [CR 7490/A-0022], [CR 7490/A-0024]. Only in
 # source: a build with VENDOR=avm.
 vendor.module = avm

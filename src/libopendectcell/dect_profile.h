@@ -30,6 +30,9 @@ enum dect_profile_kind {
 /* Tri-state for the auto/on/off keys. */
 enum { DECT_PROF_AUTO = 0, DECT_PROF_ON = 1, DECT_PROF_OFF = 2 };
 
+/* cc.name.alphabet = latin1: names in ISO 8859-1 (dect_clip_name_latin1()) */
+#define DECT_PROFILE_NAME_LATIN1	3u
+
 /*
  * The resolved values for one handset: the defaults of the format page,
  * overlaid by the manufacturer file, the device file and its matching
@@ -47,7 +50,7 @@ struct dect_hs_profile {
 	uint8_t cc_progress_in_band;	/* 0 no, 1 yes: <<PROGRESS-INDICATOR>> in our first answer to its call */
 	uint8_t cc_alert_off_on_release; /* 0 no, 1 yes: <<SIGNAL>> alerting off to a ringing handset before the release */
 	uint8_t cc_name_method;		/* 0 cnip, 1 display, 2 both, 3 none */
-	uint8_t cc_name_alphabet;	/* 0 auto, 1 utf8, 2 dect */
+	uint8_t cc_name_alphabet;	/* 0 auto, 1 utf8, 2 dect, 3 latin1 */
 	uint8_t cc_timer;		/* 0 handset, 1 base */
 	uint8_t cc_number_method;	/* 0 clip, 1 display, 2 both */
 	uint8_t lce_release_after_call;	/* 0 no, 1 yes */

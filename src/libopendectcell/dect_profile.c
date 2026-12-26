@@ -57,7 +57,7 @@ static const struct key keys[] = {
 	  "call", "How the caller's name is shown" },
 	{ "cc.name.display", T_HEX, OFF(cc_name_display), NULL, 0, 0, 0,
 	  "call", "Display text framing (hex, {text} = the name)" },
-	{ "cc.name.alphabet", T_WORDS, OFF(cc_name_alphabet), "auto|utf8|dect",
+	{ "cc.name.alphabet", T_WORDS, OFF(cc_name_alphabet), "auto|utf8|dect|latin1",
 	  0, 0, 0, "call", "Alphabet of the caller's name" },
 	{ "cc.timer", T_WORDS, OFF(cc_timer), "handset|base", 0, 0, 0,
 	  "call", "Who draws the call timer" },

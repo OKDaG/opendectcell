@@ -201,6 +201,30 @@ size_t dect_clip_put_number(uint8_t *out, size_t cap, size_t off,
 			       body, n + 2);
 }
 
+void dect_clip_name_latin1(struct dect_clip *id)
+{
+	const uint8_t *p = (const uint8_t *)id->name;
+	size_t n = 0;
+
+	if (id->name_alphabet != DECT_CLIP_ALPHABET_UTF8)
+		return;
+	while (*p) {
+		uint8_t c = *p++;
+
+		if (c >= 0x80u) {
+			/* C2H and C3H lead U+0080..U+00FF; the controls below U+00A0 are none of ours */
+			c = (c & 0xFEu) == 0xC2u ? (uint8_t)(((unsigned)c << 6) | (*p & 0x3Fu)) : 0u;
+			if (c < 0xA0u)
+				c = '?';
+			while ((*p & 0xC0u) == 0x80u)
+				p++;
+		}
+		id->name[n++] = (char)c;	/* never longer than it was */
+	}
+	id->name[n] = '\0';
+	id->name_alphabet = DECT_CLIP_ALPHABET_DECT;
+}
+
 size_t dect_clip_put_name(uint8_t *out, size_t cap, size_t off,
 			  const struct dect_clip *id, size_t budget)
 {

@@ -656,7 +656,8 @@ static void profile_resolve_choice(struct stubd *s, unsigned i)
 	if (hp->cc_ring_callinfo != def.cc_ring_callinfo ||
 	    hp->cc_connect_status_info != def.cc_connect_status_info ||
 	    hp->cc_bind_before_connect != def.cc_bind_before_connect ||
-	    hp->cc_name_alphabet != def.cc_name_alphabet ||
+	    (hp->cc_name_alphabet != def.cc_name_alphabet &&
+	     hp->cc_name_alphabet != DECT_PROFILE_NAME_LATIN1) ||
 	    hp->cc_timer != def.cc_timer ||
 	    hp->cc_number_method != def.cc_number_method ||
 	    hp->lists_serve != def.lists_serve ||

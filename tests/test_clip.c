@@ -404,6 +404,26 @@ static void test_mask_number(void)
 	CHECK_EQ(dect_mask_number("0301234567", 10, out, 0), 0u);
 }
 
+/* For a handset that reads one octet per character: ISO 8859-1. */
+static void test_name_latin1(void)
+{
+	static const uint8_t want[] = { 0x6D, 0x09, 0x01, 'T', 0xFC, 'r', '?', 0xDF, '?', '?', '!' };
+	struct dect_clip id;
+	uint8_t buf[32];
+
+	dect_clip_init(&id);
+	/* u-umlaut, the euro sign, sharp s, a 4-octet one, U+0085, all in one */
+	CHECK_EQ(dect_clip_set_name(&id, "T\xC3\xBCr\xE2\x82\xAC\xC3\x9F\xF0\x9F\x99\x82\xC2\x85!",
+				    DECT_CLIP_ALPHABET_UTF8, DECT_CLIP_PRES_ALLOWED,
+				    DECT_CLIP_SCR_USER_PASSED), 0);
+	dect_clip_name_latin1(&id);
+	CHECK_EQ(dect_clip_put_name(buf, sizeof(buf), OFF0, &id, 0), OFF0 + sizeof(want));
+	CHECK(!memcmp(buf + OFF0, want, sizeof(want)));
+	dect_clip_name_latin1(&id);		/* a second time changes nothing */
+	CHECK_EQ(dect_clip_put_name(buf, sizeof(buf), OFF0, &id, 0), OFF0 + sizeof(want));
+	CHECK(!memcmp(buf + OFF0, want, sizeof(want)));
+}
+
 int main(void)
 {
 	test_mask_number();
@@ -416,6 +436,7 @@ int main(void)
 	test_name_vector();
 	test_name_metadata();
 	test_name_utf8_preserved();
+	test_name_latin1();
 	test_name_utf8_truncation();
 	test_name_validation();
 	test_no_room();

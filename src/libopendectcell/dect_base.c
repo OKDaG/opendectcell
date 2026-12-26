@@ -1064,6 +1064,13 @@ static int ring_intern(const struct dect_base *b)
 
 static const struct dect_vendor_ops *vendor_of(const struct dect_base *b, unsigned i);
 
+/* The caller's name as handset i reads it (profile key cc.name.alphabet). */
+static void name_for(const struct dect_base *b, unsigned i, struct dect_clip *clip)
+{
+	if (b->prof[i].cc_name_alphabet == DECT_PROFILE_NAME_LATIN1)
+		dect_clip_name_latin1(clip);
+}
+
 struct dect_base_call *dect_base_door_call(struct dect_base *b)
 {
 	unsigned i;
@@ -1207,6 +1214,7 @@ void dect_base_ring_setup(struct dect_base *b, uint64_t now, const char *why)
 					   hp->cc_signal_external);
 		if (hp->cc_name_method == 1 || hp->cc_name_method == 3)
 			clip.name[0] = '\0';	/* display or none */
+		name_for(b, b->ring.hs, &clip);
 	}
 	if (dect_base_door_call(b)) {
 		const struct dect_vendor_ops *ops = vendor_of(b, b->ring.hs);
@@ -2166,6 +2174,11 @@ void dect_base_ic_setup(struct dect_base *b, int p, uint64_t now,
 	num_only = ic->clip;
 	if (ic->name_info)
 		num_only.name[0] = '\0';
+	else if (slot && b->prof[ic->target].cc_name_alphabet == DECT_PROFILE_NAME_LATIN1 &&
+		 !dect_clip_set_name(&num_only, name, DECT_CLIP_ALPHABET_UTF8,
+				     DECT_CLIP_PRES_ALLOWED,
+				     DECT_CLIP_SCR_USER_PASSED))
+		name_for(b, (unsigned)ic->target, &num_only);
 	r = dect_cc_setup_id(&l->cc, port, plen, fixed, flen,
 			     dect_base_basic_svc(b, ic->target,
 						 b->cfg.narrowband ? 0x90u
@@ -2218,6 +2231,8 @@ static void ic_name_info(struct dect_base *b, struct dect_cc *t, uint64_t now)
 			       DECT_CLIP_PRES_ALLOWED,
 			       DECT_CLIP_SCR_USER_PASSED))
 		id = ic->clip;			/* keep the DECT alphabet */
+	if (ic->target >= 0)
+		name_for(b, (unsigned)ic->target, &id);
 	next = dect_clip_put_number(ies, sizeof(ies), off, &id);
 	if (next)
 		off = next;
@@ -2438,6 +2453,7 @@ void dect_base_side_ring_setup(struct dect_base *b, struct dect_base_call *c,
 		dect_cc_set_signal(&l->cc, 1, hp->cc_signal_external);
 	if (hp->cc_name_method == 1 || hp->cc_name_method == 3)
 		clip.name[0] = '\0';		/* display text or none */
+	name_for(b, t, &clip);
 	if (c->intern)
 		dect_cc_set_signal(&l->cc, b->cfg.signal_on, DECT_SIGNAL_ALERT_PATTERN0);
 	r = dect_cc_setup_id(&l->cc, port, plen, fixed, flen,
@@ -2695,6 +2711,7 @@ int dect_base_call_waiting(struct dect_base *b, struct dect_base_call *c, int p,
 			   const struct dect_clip *clip, uint64_t now)
 {
 	struct dect_callinfo ci;
+	struct dect_clip shown = *clip;
 	uint8_t id = dect_base_call_id(b, NULL);
 
 	if (!id)
@@ -2706,7 +2723,9 @@ int dect_base_call_waiting(struct dect_base *b, struct dect_base_call *c, int p,
 	ci.line_type = DECT_CALLINFO_NDT_DELAY;
 	ci.has_call_id = 1;
 	ci.call_id = id;
-	if (dect_cc_call_waiting(party_cc(b, p), &ci, clip))
+	if (c->target >= 0)
+		name_for(b, (unsigned)c->target, &shown);
+	if (dect_cc_call_waiting(party_cc(b, p), &ci, &shown))
 		return -1;
 	c->party = p;
 	c->par = 1;

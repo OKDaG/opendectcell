@@ -1190,3 +1190,6 @@ gains `vendor_module` and `vendor_announce` (key `vendor.announce`, default `no`
 those named in `make VENDOR=`, by default none. `vendor_avm.c`: acknowledges the start screen message of a FRITZ!Fon, sends it its name and the local time, the missed calls and messages waiting, tells it that the Contact List changed, serves that list with the fields it reads dials an entry chosen in its phonebook, and draws the call list and the inbox behind its keys. New `dect_time_seconds()`. Layout change; a
 host has to compile `vendor/dect_vendor.c` too; a host that does not
 call `dect_base_tick()` calls the new `dect_base_vendor_tick()` once per loop; `dect_base_main_located()` takes the time; a handset without the key sees no change. Tests: `test_vendor.c`, `test_base.c`, `test_profile.c`.
+
+**164.** dect_clip.h, dect_profile.h, dect_proto.h, 2026-12-26: **a caller's name in ISO 8859-1.** `cc.name.alphabet` takes `latin1` too (`DECT_PROFILE_NAME_LATIN1`), new `dect_clip_name_latin1()`: external, internal and
+waiting calls to such a handset carry the name one octet per character. No layout change; a handset without the key sees no change. Tests: `test_clip.c`, `test_base.c`, `test_profile.c`.

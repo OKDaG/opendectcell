@@ -1007,6 +1007,47 @@ static void test_door_hang_up(void)
 	CHECK_EQ(cc->state, DECT_CC_ST_RELEASED);
 }
 
+/* The caller's name in the {CC-SETUP}: UTF-8, or ISO 8859-1 for a handset whose profile says so. */
+static void test_name_alphabet(void)
+{
+	static const uint8_t want[2][8] = {
+		{ 0x6D, 0x05, 0x04, 'T', 0xC3, 0xBC, 'r', 0 },
+		{ 0x6D, 0x04, 0x00, 'T', 0xFC, 'r', 0, 0 },
+	};
+	static const char line[] = "call-in hs=1 number=0301234 name=T\xC3\xBCr sip=x";
+	struct dect_base b;
+	struct dect_ctl_msg m;
+	struct dect_base_reply r;
+	unsigned k;
+
+	for (k = 0; k < 2u; k++) {
+		size_t n = 7u - k;
+
+		dect_base_init(&b);
+		b.ops = &ops;
+		b.n_hs = 1;
+		b.hs[0].slot = 1;
+		b.hs[0].cc_fixed_id_len = 5;
+		b.hs[0].cc_port_id_len = 7;
+		b.loaded[0] = 1;
+		dect_base_load(&b, 0);
+		b.prof[0].lce_ring_on_link = 1;
+		b.prof[0].cc_name_alphabet = k ? DECT_PROFILE_NAME_LATIN1 : 0;
+		dect_base_conn_up(&b, 1, 0);
+		dect_link_set_tx_log(&b.main_link.link, door_keep, NULL);
+		door_n = 0;
+		CHECK_EQ(dect_ctl_parse(line, strlen(line), &m), 0);
+		CHECK_EQ(dect_base_ctl_call(&b, &m, 1, 2000, &r), 1);
+		dect_base_ring_tick(&b, 2010);
+		dect_base_ring_tick(&b, 2500);
+		door_drain(&b);
+		CHECK_EQ(door_n, 1u);
+		CHECK(door_len[0] > n && !memcmp(door_tx[0] + door_len[0] - n, want[k], n));
+		CHECK(!strcmp(b.calls[0].clip.name, "T\xC3\xBCr"));	/* lists and the host keep UTF-8 */
+	}
+	n_sent = 0;
+}
+
 int main(void)
 {
 	struct dect_base b;
@@ -2993,5 +3034,6 @@ int main(void)
 	test_door_call_both();
 	test_door_opener();
 	test_door_hang_up();
+	test_name_alphabet();
 	return CHECK_DONE();
 }
