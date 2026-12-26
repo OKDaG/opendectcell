@@ -287,7 +287,7 @@ static void test_phonebook_service(void)
 	CHECK_EQ(serve(&v, c, second, sizeof(second), &act), 1);	/* it has one number only */
 	CHECK_EQ(act.number[0], 0);
 	CHECK_EQ(v.due, 0u);
-	call[9] = 0x83;				/* a key we do not serve: back to its phonebook */
+	call[9] = 0x86;				/* a key we do not serve: back to its phonebook */
 	CHECK_EQ(serve(&v, c, call, sizeof(call), &act), 1);
 	CHECK(!act.number[0] && act.n_info == 2u);
 	CHECK(act.info_len[1] == sizeof(back) && memcmp(act.info[1], back, sizeof(back)) == 0);
@@ -421,6 +421,81 @@ static int press(struct dect_vendor_hs *v, uint8_t key, struct dect_iwu_service 
 {
 	memset(act, 0, sizeof(*act));
 	return avm->service_key(v, NULL, key, act);
+}
+
+/* The numbers of an entry of its phonebook, to choose one from. */
+static void test_numbers_of_an_entry(void)
+{
+	uint8_t key[] = { 0x81, 0x0b, 0x74, 0x3f, 0x05, 0x00, 0x00, 0, 0, 0x83, 0x80, 0x01, 0x46 };
+	static const uint8_t back[] = { 0x7b, 0x06, 0x81, 0x0b, 0x74, 0x80, 0x01, 0x45 };
+	static const uint8_t opens[] = { 0x83, 0x89, 0x9a };
+	static struct dect_contacts c;
+	struct dect_contact e;
+	struct dect_vendor_hs v;
+	struct dect_iwu_service act;
+	uint8_t scr[512];
+	size_t n;
+	unsigned i;
+
+	dect_contacts_init(&c);
+	memset(&e, 0, sizeof(e));
+	strcpy(e.name, "Muster");
+	strcpy(e.first, "Anna");
+	e.n_numbers = 3;
+	strcpy(e.numbers[0].digits, "0301234567");
+	e.numbers[0].props = DECT_CONTACT_FIXED;
+	strcpy(e.numbers[1].digits, "01701234567");
+	e.numbers[1].props = DECT_CONTACT_MOBILE;
+	strcpy(e.numbers[2].digits, "0307654321");
+	e.numbers[2].props = DECT_CONTACT_WORK;
+	CHECK(dect_contacts_put(&c, 0, &e) != 0);
+	key[7] = 0x30;				/* "Anna Muster" */
+	key[8] = 0x94;
+	memset(&v, 0, sizeof(v));
+
+	for (i = 0; i < sizeof(opens); i++) {	/* right, the key below the display, OK */
+		key[9] = opens[i];
+		CHECK_EQ(serve(&v, &c, key, sizeof(key), &act), 1);
+		CHECK_EQ(act.number[0], 0);
+		CHECK(v.screen && v.rows == 3u && v.top == 1u);
+	}
+	CHECK(has(act.info[1], act.info_len[1], "\x1e\x01\x07", 3));	/* every key to us */
+	n = screen(&act, scr, sizeof(scr));
+	CHECK(has(scr, n, "Anna Muster", 11));
+	CHECK(has(scr, n, "\x01Privat 0301234567\x0d\x0a", 20));
+	CHECK(has(scr, n, "\x01Mobil 01701234567\x0d\x0a", 20));
+	CHECK(has(scr, n, "\x01" "Arbeit 0307654321\x0d\x0a", 20));
+	CHECK(has(scr, n, "\x92\x02\x00\x0c\x92\x02\x01\x08\x92\x02\x02\x08", 12));
+	CHECK(has(scr, n, "Anrufen", 7));
+
+#define PRESS(k) (memset(&act, 0, sizeof(act)), avm->service_key(&v, &c, (k), &act))
+	CHECK_EQ(PRESS(0x84), 1);		/* already the first */
+	CHECK_EQ(act.n_info, 0u);
+	CHECK_EQ(PRESS(0x85), 1);
+	n = screen(&act, scr, sizeof(scr));
+	CHECK(n == 8u && !memcmp(scr, "\x92\x02\x00\x08\x92\x02\x01\x0c", 8));
+	CHECK_EQ(PRESS(0x85), 1);
+	CHECK_EQ(PRESS(0x85), 1);		/* the last */
+	CHECK_EQ(act.n_info, 0u);
+	CHECK_EQ(PRESS(0x84), 1);
+	CHECK_EQ(PRESS(0x80), 1);
+	CHECK(!strcmp(act.number, "01701234567") && act.wideband && !v.screen);
+
+	CHECK_EQ(serve(&v, &c, key, sizeof(key), &act), 1);
+	CHECK_EQ(PRESS(0x88), 1);		/* back to its phonebook */
+	CHECK(!v.screen && !act.release && act.n_info == 1u);
+	CHECK(act.info_len[0] == sizeof(back) && !memcmp(act.info[0], back, sizeof(back)));
+	CHECK_EQ(PRESS(0x88), 0);
+
+	CHECK_EQ(serve(&v, &c, key, sizeof(key), &act), 1);
+	CHECK_EQ(PRESS(0x81), 1);		/* on-hook */
+	CHECK(act.release && !v.screen);
+
+	CHECK_EQ(serve(&v, &c, key, sizeof(key), &act), 1);
+	CHECK_EQ(dect_contacts_del(&c, v.marked), 0);	/* gone meanwhile */
+	CHECK_EQ(PRESS(0x80), 1);
+	CHECK(!act.number[0] && !v.screen && act.n_info == 1u);
+#undef PRESS
 }
 
 /* The lists behind the keys for calls and messages ([CR 7490/A-0030 §2, §3]). */
@@ -558,6 +633,7 @@ int main(void)
 	test_contact_fields();
 	test_book_sum();
 	test_phonebook_service();
+	test_numbers_of_an_entry();
 	test_call_lists();
 	return CHECK_DONE();
 }
