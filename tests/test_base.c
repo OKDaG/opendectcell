@@ -2691,7 +2691,26 @@ int main(void)
 		dect_base_reg_window(&b, 1, 60, 1000, "test");
 		CHECK_EQ(sent[0].prim, 0x022B);
 		CHECK_EQ(sent[0].param[0], 0x41);
+		CHECK_EQ(sent[0].param_len, 1);		/* no name: as before */
 		CHECK_EQ(b.reg_open_until, 61000u);
+		{	/* with a name the whole element, cut at 17 octets */
+			b.cfg.fp_name = "fritzbox";
+			n_sent = 0;
+			dect_base_reg_window(&b, 1, 60, 1000, "test");
+			CHECK_EQ(sent[0].prim, 0x022B);
+			CHECK_EQ(sent[0].param_len, 11);
+			CHECK(!memcmp(sent[0].param, "\x41\x09\x10" "fritzbox", 11));
+			b.cfg.fp_name = "a name that is too long";
+			dect_base_reg_window(&b, 1, 60, 1000, "test");
+			CHECK_EQ(sent[1].param_len, 20);
+			CHECK_EQ(sent[1].param[1], 18);
+			CHECK(!memcmp(sent[1].param + 3, "a name that is to", 17));
+			b.cfg.fp_name = "";
+			CHECK_EQ(dect_base_reg_token(&b, sent[2].param), 1u);
+			b.cfg.fp_name = NULL;
+			sent[0].param_len = 1;
+			n_sent = 1;
+		}
 		CHECK_EQ(dect_base_reg_policy(&b), DECT_MM_REG_OPEN);	/* free */
 		b.absent[1] = 0;
 		b.rec.port_id_len = 7;

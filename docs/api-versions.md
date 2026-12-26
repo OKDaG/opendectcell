@@ -1193,3 +1193,6 @@ call `dect_base_tick()` calls the new `dect_base_vendor_tick()` once per loop; `
 
 **164.** dect_clip.h, dect_profile.h, dect_proto.h, 2026-12-26: **a caller's name in ISO 8859-1.** `cc.name.alphabet` takes `latin1` too (`DECT_PROFILE_NAME_LATIN1`), new `dect_clip_name_latin1()`: external, internal and
 waiting calls to such a handset carry the name one octet per character. No layout change; a handset without the key sees no change. Tests: `test_clip.c`, `test_base.c`, `test_profile.c`.
+
+**165.** dect_base.h, dect_proto.h, 2026-12-26: **the base's name.** `struct dect_base_cfg` gains `fp_name`, new `dect_base_reg_token()` and `DECT_BASE_FP_NAME_MAX`: while registration is open the chip broadcasts the name in {CLMS-FIXED}
+(TS 102 527-3 §7.10.1.3.2, EN 300 175-5 §7.7.29). `dect_base_reg_window()` sends it with 0x022B. Layout change; without a name the mail is the one octet it was. Tests: `test_base.c`.

@@ -5733,12 +5733,35 @@ uint8_t dect_base_reg_policy(const struct dect_base *b)
 	return b->rec.port_id_len ? DECT_MM_REG_SAME : DECT_MM_REG_OPEN;
 }
 
+/*
+ * 0x41 is the identifier of <<NETWORK-PARAMETER>>, and what the chip takes for
+ * "registration open"; with a length and "device name" (10H, EN 300 175-5
+ * §7.7.29) the element is whole, and the chip cuts it into the sections of
+ * the message itself ([CR 7490/A-0032 §2]).
+ */
+size_t dect_base_reg_token(const struct dect_base *b,
+			   uint8_t out[3u + DECT_BASE_FP_NAME_MAX])
+{
+	size_t n = b->cfg.fp_name ? strlen(b->cfg.fp_name) : 0;
+
+	out[0] = 0x41u;
+	if (!n)
+		return 1;
+	if (n > DECT_BASE_FP_NAME_MAX)
+		n = DECT_BASE_FP_NAME_MAX;
+	out[1] = (uint8_t)(n + 1u);
+	out[2] = 0x10u;
+	memcpy(out + 3, b->cfg.fp_name, n);
+	return 3u + n;
+}
+
 void dect_base_reg_window(struct dect_base *b, int open, unsigned secs,
 			  uint64_t now, const char *why)
 {
-	const uint8_t mode = open ? 0x41u : 0x01u;
+	uint8_t mode[3u + DECT_BASE_FP_NAME_MAX] = { 0x01 };
+	size_t n = open ? dect_base_reg_token(b, mode) : 1u;
 
-	chip_mail(b, open ? 0x022Bu : 0x022Cu, &mode, 1);
+	chip_mail(b, open ? 0x022Bu : 0x022Cu, mode, n);
 	b->reg_open = open;
 	b->reg_open_until = open && secs ? now + secs * 1000ull : 0;
 	if (open)

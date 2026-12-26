@@ -126,6 +126,17 @@ uci_get() {
 	eval "$1=\$__v"
 }
 
+# The base's name, for a handset's list of bases, added to $options: ASCII,
+# at most 17 characters; none unless set.
+basename_option() {
+	local v
+	uci_get v base_name '' 'A-Za-z0-9 ._!-'
+	[ -n "$v" ] || return 0
+	[ ${#v} -le 17 ] || { log "option base_name '$v' has more than 17 characters; ignored"; return 0; }
+	case ",$options," in *,basename=*) return 0 ;; esac
+	options="${options:+$options,}basename=$v"
+}
+
 # The door station (config door, LuCI: Door station) as dect-stubd -a keys,
 # added to $options: whose call is the door's, where its picture comes from
 # and the digits that open it. A door= in the user's options wins.
@@ -871,6 +882,7 @@ start_service() {
 		*) options="${options:+$options,}led=$led_path" ;;
 		esac
 	fi
+	basename_option
 	door_options
 	# the stores only: not their side files (.name, .profile,
 	# .deregistered, ...), which share the pattern

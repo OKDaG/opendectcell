@@ -1219,6 +1219,13 @@ return view.extend({
 		o.datatype = 'range(0,720)';
 		o.placeholder = '24';
 
+		o = s.taboption('general', form.Value, 'base_name', _('Name of the base'),
+			_('Some handsets show it in their list of bases. Sent while registration is open, so after a change open the registration window once near the handsets. Empty: none.'));
+		o.validate = function(sid, v) {
+			return (/^[A-Za-z0-9 ._!-]{0,17}$/).test(v || '') ? true
+				: _('Up to 17 letters, digits, spaces and . _ - !');
+		};
+
 		if (cellInstalled) {
 			o = s.taboption('general', form.Button, '_cell', _('Controller'),
 				_('Make this box a cell of an openDECTcell controller, which then runs the base for several boxes.'));

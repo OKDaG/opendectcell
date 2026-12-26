@@ -108,6 +108,19 @@ for user, password, want, said in (
     check(out == '<sip:100@sip.example.org>' + want, 'account of %r/%r: %r %r' % (user, password, out, err))
     check(said in err and ('LOG:' in err) == bool(said), 'what it says for %r/%r: %r' % (user, password, err))
 
+# the base's name
+lib = '\n'.join(func(src, n) for n in ('uci_ok', 'uci_get', 'basename_option'))
+for name, want, said in (
+        ('', 'codec=3', ''),
+        ('My Base 1!', 'codec=3,basename=My Base 1!', ''),
+        ('x' * 17, 'codec=3,basename=' + 'x' * 17, ''),
+        ('x' * 18, 'codec=3', 'more than 17'),
+        ('a,door=1', 'codec=3', 'may not have')):
+    out, err = run('options=codec=3; basename_option; echo "$options"', CFG_base_name=name)
+    check(out == want, 'base name %r: %r %r' % (name, out, err))
+    check(said in err and ('LOG:' in err) == bool(said), 'what it says for %r: %r' % (name, err))
+check(re.search(r'^\tbasename_option$', src, re.M), 'start_service does not use basename_option')
+
 # the door station's settings as dect-stubd -a keys
 lib = '\n'.join(func(src, n) for n in ('uci_ok', 'door_options'))
 DOOR = '''
