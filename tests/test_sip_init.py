@@ -108,6 +108,37 @@ for user, password, want, said in (
     check(out == '<sip:100@sip.example.org>' + want, 'account of %r/%r: %r %r' % (user, password, out, err))
     check(said in err and ('LOG:' in err) == bool(said), 'what it says for %r/%r: %r' % (user, password, err))
 
+# the door station's settings as dect-stubd -a keys
+lib = '\n'.join(func(src, n) for n in ('uci_ok', 'door_options'))
+DOOR = '''
+config_get_bool() { config_get "$@"; }
+options=$PRE; door_options; echo "$options"
+'''
+with tempfile.TemporaryDirectory() as d:
+    script, jpeg = os.path.join(d, 'door-picture.sh'), os.path.join(d, 'door.jpg')
+    with open(script, 'w', encoding='utf-8') as f:
+        f.write('#!/bin/sh\n')
+    os.chmod(script, 0o755)
+    pic = ',doorpic=%s,doorget=%s' % (jpeg, script)
+    on = {'CFG_enabled': '1', 'CFG_number': '**620', 'PRE': 'codec=3'}
+    url = {'CFG_url': 'http://192.0.2.10/a.jpg?x=1,2'}
+    for env, want, said in (
+            ({}, 'codec=3,door=**620', ''),
+            (dict(url, CFG_open='1#'), 'codec=3,door=**620,dooropen=1#' + pic, ''),
+            (dict(url, DOOR_PICTURE='/nonexistent'), 'codec=3,door=**620', ''),
+            ({'CFG_enabled': '0'}, 'codec=3', ''),
+            ({'CFG_number': ''}, 'codec=3', 'no number'),
+            ({'CFG_number': '620,led=/etc/passwd'}, 'codec=3', 'may not have'),
+            ({'CFG_open': '1#,bridgeonly'}, 'codec=3,door=**620', 'may not have'),
+            ({'PRE': 'door=7,codec=3'}, 'door=7,codec=3', '')):
+        with open(jpeg, 'w', encoding='utf-8') as f:
+            f.write('old')
+        out, err = run(DOOR, **dict({'DOOR_PICTURE': script, 'DOOR_JPEG': jpeg}, **dict(on, **env)))
+        check(out == want, 'door options of %r: %r %r' % (env, out, err))
+        check(said in err and ('LOG:' in err) == bool(said), 'what it says for %r: %r' % (env, err))
+        check(not os.path.exists(jpeg), 'an old picture stays: %r' % env)
+check(re.search(r'^\tdoor_options$', src, re.M), 'start_service does not use door_options')
+
 # the generated config line is built from the same helpers
 check('echo "sip_listen $(bs_listen_addr "$sipbind"):$v"' in src, 'the baresip config does not use bs_listen_addr')
 check('echo "opendectcell_peers $BS_PEERS"' in src, 'the baresip config does not carry the peers')

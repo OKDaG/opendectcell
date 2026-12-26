@@ -20,6 +20,7 @@ Contents:
    - [Handsets](#22-handsets)
    - [VoIP Profiles](#23-voip-profiles)
    - [Phonebook](#24-phonebook)
+   - [Door station](#27-door-station)
    - [Advanced](#26-advanced)
 3. [Status > DECT: the DECT Monitor](#3-status--dect-the-dect-monitor)
 4. [Cell mode: the box as a controller's cell](#4-cell-mode-the-box-as-a-controllers-cell)
@@ -67,8 +68,9 @@ Once the packages and the chip firmware are installed
 
 ## 2. Network > DECT
 
-The page has up to six tabs: *General*, *Handsets*, *VoIP Profiles*,
-*Phonebook* (only with the `opendectcell-carddav` package), *Firmware* and *Advanced*. If
+The page has up to seven tabs: *General*, *Handsets*, *VoIP Profiles*,
+*Phonebook* (only with the `opendectcell-carddav` package), *Door station* (only
+with the `opendectcell-door` package), *Firmware* and *Advanced*. If
 the box is a cell of a controller, the page looks different: see
 [section 4](#4-cell-mode-the-box-as-a-controllers-cell).
 
@@ -362,6 +364,21 @@ board profile.
 
 On a FRITZ!Box 7520, 7530 or 7412, leave all of these empty.
 
+### 2.7 Door station
+
+Shown only with the `opendectcell-door` package. For a door station with a
+camera that calls over a VoIP profile, directly or through a telephone system.
+A FRITZ!Fon whose model setting has `vendor.module = avm` and
+`vendor.announce = yes` (FRITZ!Fon C6) rings with the camera's picture and a
+key that opens the door. Other handsets ring as for any call.
+
+| Field | What it does |
+|---|---|
+| **Use a door station** | Off keeps the settings below for later |
+| **Its number** | The number it calls from, exactly as it arrives here, e.g. `**620` for an internal number of a FRITZ!Box |
+| **Picture address** | Where the camera serves a single JPEG, `http://` or `https://`, without a login. Fetched anew at each call, at least 240 x 253 pixels; the middle is shown. Empty: no picture |
+| **Keys that open the door** | The touch tones the door station expects, e.g. `1#`. Empty: the handset offers no such key. For a second door type its digits during the call |
+
 ## 3. Status > DECT: the DECT Monitor
 
 The Monitor shows what the base is doing, refreshed every 2 seconds. It
@@ -543,6 +560,7 @@ More causes and fixes are in [install.md](install.md#when-something-doesnt-work)
 | Calls connect but one side hears nothing | NAT: try *NAT traversal for media: STUN* in the profile, or check *Network interface* |
 | A call is not HD | Both ends need G.722: the handset (Status: *G.722, wideband*), the profile's codecs, and the other party's phone |
 | Phonebook: *Last sync: failed* | The reason follows. Check the server address (https only), user name and app password, and that at least one book is ticked |
+| The door rings without a picture | Log: *door: picture not fetched* means the address did not answer with a JPEG within 8 seconds. Rings like any call: *Its number* is not what the call came from, or the handset has another model setting |
 | A handset searches for its base after a restart | Handsets wait longer and longer between searches. Give it half a minute, or press a key on it |
 
 If you are stuck, please open an issue: [CONTRIBUTING.md](../CONTRIBUTING.md)
@@ -563,6 +581,7 @@ reboot and a firmware upgrade (sysupgrade keeps them). For the command line:
 | A VoIP profile | `config voip 'voip<N>'`: `name`, `line_name`, `display`, `user`, `authuser`, `password`, `domain`, `register`, `regint`, `transport`, `outbound`, `outbound2`, `sipnat`, `medianat`, `stunserver`, `stunuser`, `stunpass`, `rtpkeep`, `media_auto`, `codec`, `ptime`, `dtmf`, `rel100`, `mwi`, `transfer`, `enc_auto`, `mediaenc`, `extra` |
 | Settings for all profiles | `opendectcell.main.sip_port`, `.rtp_ports`, `.net_interface`, `.dns_server`, `.rtp_dscp`, `.sip_dscp`, `.jitter`, `.tls_verify`, `.tls_cafile` |
 | Phonebook | `config carddav 'carddav'`: `enabled`, `url`, `username`, `password`, `list book`, `default`, `interval`, `ca_file`, `allow_clear` |
+| Door station | `config door 'door'`: `enabled`, `number`, `url`, `open` |
 | Advanced | `opendectcell.main.firmware_dir`, `.first`, `.second`, `.fw_allow_unverified`, `.uart`, `.factory_mtd`, `.factory_offset`, `.mode`, `.stores`, `.options` |
 | Cell mode | `opendectcell.main.role` (`cell`), `.cell_plain_rtp` |
 

@@ -54,6 +54,7 @@ All of these are in `/var/run/opendectcell/`, a directory the init script create
 | **Base state** for the web page: uptime, radio state, per handset slot, name, store path, **IPEI**, link state, model | Status > DECT | `state.json` | default, inside the 0700 directory; the LuCI ACL may read it | reboot; rewritten about once a second |
 | **VoIP state**: SIP address per line, registration result, per call the codec and **both media endpoints** (IP addresses) | Status > DECT, VoIP tab | `voip.json` | as `state.json` | reboot; removed when baresip stops |
 | **CardDAV status** and the last discovery (book URLs) | The Phonebook tab | `carddav.json`, `carddav-books.json` | as `state.json` | reboot |
+| **Picture of the last door call** (package `opendectcell-door`) | Sent to the handset while it rings | `door.jpg` | 0600, inside the 0700 directory | reboot, or a restart of the service; the next door call overwrites it |
 | **Cell state** | Status > DECT in cell mode | `cell.json`, `cell-link.json` | as `state.json` | reboot |
 | **Run markers and logs of the start**: which firmware build is loaded, whether the radio was parked, the firmware loader's output | Start and stop logic | `stub.second`, `parked`, `time-valid`, `dect-fwload.log`, `dect-warm.log` | default, inside the 0700 directory | reboot |
 | **Control socket**: events with handset names, dialled and caller numbers; commands | The bridge to baresip and the web page | `/var/run/opendectcell.sock` | 0600 root (`chmod(path, 0600)`); [bridge-interface.md](bridge-interface.md) | removed at daemon exit |
