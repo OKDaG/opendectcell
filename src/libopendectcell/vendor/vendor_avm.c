@@ -400,7 +400,8 @@ static size_t full_name(const struct dect_contact *e, char out[AVM_FULL_NAME])
 }
 
 /* Its number j as the handset counts them: not those that end in '*' ([CR 7490/A-0025 §3.3]). */
-static const char *number(const struct dect_contact *e, unsigned j)
+static const struct dect_contact_number *number_at(const struct dect_contact *e,
+						   unsigned j)
 {
 	unsigned k;
 
@@ -408,9 +409,23 @@ static const char *number(const struct dect_contact *e, unsigned j)
 		const char *d = e->numbers[k].digits;
 
 		if (*d && d[strlen(d) - 1u] != '*' && !j--)
-			return d;
+			return &e->numbers[k];
 	}
 	return NULL;
+}
+
+static const char *number(const struct dect_contact *e, unsigned j)
+{
+	const struct dect_contact_number *k = number_at(e, j);
+
+	return k ? k->digits : NULL;
+}
+
+static uint8_t number_types(const struct dect_contact *e, unsigned j)
+{
+	const struct dect_contact_number *k = number_at(e, j);
+
+	return k ? k->props : 0;
 }
 
 /* The digits of it in field 0x81: at most 22, no '#' at the end (§4.2). */
@@ -629,9 +644,11 @@ static void show_answered(struct dect_iwu_service *act, int speaker)
  * key calls.
  */
 #define AVM_INBOX	0x80u		/* dect_vendor_hs.screen, beside DECT_CALLS_* */
+#define AVM_NUMBERS	0x81u		/* the numbers of an entry of its phonebook */
 #define AVM_ROWS	7u		/* it reports 9 lines; the title and the keys take two (assumed) */
 #define AVM_SHOWN_MAX	59u		/* octets of display data in a message */
 #define AVM_ROW_TEXT	28u
+#define AVM_LEFT	0xFFu		/* draw_row(): no symbol, not centred */
 
 static const uint8_t avm_lists[][2] = {
 	{ 0x02, DECT_CALLS_ALL },	/* the vendor's choice of lists */
@@ -676,13 +693,13 @@ static void draw_attr(struct dect_iwu_service *act, unsigned row, int marked)
 	draw(act, d, sizeof(d));
 }
 
-/* A line; symbol 0: none, and centred. */
+/* A line; symbol 0: none, and centred; AVM_LEFT: none. */
 static void draw_row(struct dect_iwu_service *act, uint8_t symbol, const char *s)
 {
 	uint8_t d[5 + AVM_ROW_TEXT + 2] = { 0x90, 0, symbol ? 0x01u : 0x02u };
 	size_t n = 3;
 
-	if (symbol) {
+	if (symbol && symbol != AVM_LEFT) {
 		d[n++] = 0x1B;
 		d[n++] = symbol;
 	}
@@ -839,6 +856,123 @@ static void draw_inbox(struct dect_vendor_hs *v, struct dect_iwu_service *act)
 	draw_end(act, v->marked, row ? "OK" : "");
 }
 
+/*
+ * An entry's numbers, one of them marked. The vendor's host draws them too
+ * ([CR 7490/A-0025 §3.2]), what its screen looks like is not known here.
+ */
+static void draw_numbers(struct dect_vendor_hs *v, struct dect_iwu_service *act,
+			 const struct dect_contact *e)
+{
+	char text[AVM_FULL_NAME];
+	const char *d;
+	unsigned j;
+
+	(void)full_name(e, text);
+	draw_title(act, text);
+	draw_byte(act, 0x0C);
+	for (j = 0; j < v->rows; j++)
+		draw_attr(act, j, j + 1u == v->top);
+	for (j = 0; j < v->rows && (d = number(e, j)); j++) {
+		uint8_t type = number_types(e, j);
+
+		strcpy(text, type & DECT_CONTACT_MOBILE ? "Mobil " :
+			     type & DECT_CONTACT_WORK ? "Arbeit " :
+			     type & DECT_CONTACT_FIXED ? "Privat " : "");
+		strncat(text, d, sizeof(text) - strlen(text) - 1u);
+		draw_row(act, AVM_LEFT, text);
+	}
+	draw_end(act, v->top - 1u, "Anrufen");
+}
+
+/* In the service call of its phonebook; 0: it has no number. */
+static int numbers_open(struct dect_vendor_hs *v, struct dect_iwu_service *act,
+			const struct dect_contact *e)
+{
+	static const uint8_t menu = 7u;
+	unsigned n = 0;
+
+	while (number(e, n))
+		n++;
+	if (!n)
+		return 0;
+	v->screen = AVM_NUMBERS;
+	v->marked = e->id;
+	v->top = 1;
+	v->rows = (uint8_t)n;
+	say(act, AVM_TAG_MODE, &menu, 1);
+	draw_numbers(v, act, e);
+	return 1;
+}
+
+static void book_dial(struct dect_vendor_hs *v, struct dect_iwu_service *act,
+		      const struct dect_contact *e, const char *d, uint8_t key)
+{
+	char name[AVM_FULL_NAME];
+
+	strcpy(act->number, d);
+	/*
+	 * In G.726, which the service call has, the C6 stayed silent both
+	 * ways; after the change to G.722 there is speech (observed
+	 * 2026-12-24). It lists G.722 when it locates.
+	 */
+	act->wideband = 1;
+	v->speaker = key == AVM_KEY_SPEAKER;
+	v->screen = 0;
+	(void)full_name(e, name);
+	show_dialling(act, name, d);
+}
+
+/* Back to the handset's own copy ([CR 7490/A-0025 §1.2]). */
+static void own_book(struct dect_vendor_hs *v, struct dect_iwu_service *act)
+{
+	static const uint8_t book = AVM_SCREEN_BOOK;
+
+	v->screen = 0;
+	say(act, AVM_TAG_SCREEN, &book, 1);
+}
+
+static int numbers_key(struct dect_vendor_hs *v, const struct dect_contacts *c,
+		       uint8_t key, struct dect_iwu_service *act)
+{
+	const struct dect_contact *e = NULL;
+	const char *d;
+	unsigned n = 0, to;
+
+	if (key == 0x81u) {				/* on-hook */
+		v->screen = 0;
+		act->release = 1;
+		return 1;
+	}
+	if (c)
+		e = dect_contacts_at(c, dect_contacts_index(c, v->marked));
+	while (e && number(e, n))
+		n++;
+	if (!e || n != v->rows) {			/* it was changed or deleted meanwhile */
+		own_book(v, act);
+		return 1;
+	}
+	switch (key) {
+	case 0x84: case 0x9B: case 0x85: case 0x9C:	/* up, down; held */
+		to = key == 0x85u || key == 0x9Cu ? v->top + 1u : v->top - 1u;
+		if (!to || to > n)
+			return 1;
+		draw_attr(act, v->top - 1u, 0);
+		draw_attr(act, to - 1u, 1);
+		v->top = (uint8_t)to;
+		return 1;
+	case 0x82: case 0x88:				/* left, "Zurück" */
+		own_book(v, act);
+		return 1;
+	case 0x89: case 0x9A: case AVM_KEY_CALL: case AVM_KEY_SPEAKER: case AVM_KEY_HEADSET:
+		d = number(e, v->top - 1u);
+		if (d && strlen(d) < sizeof(act->number))
+			book_dial(v, act, e, d, key);
+		return 1;
+	default:
+		return 1;
+	}
+}
+
 static void list_open(struct dect_vendor_hs *v, struct dect_iwu_service *act, uint8_t list)
 {
 	/* every key to us but two, as in the vendor's {CC-CONNECT} */
@@ -871,9 +1005,10 @@ static int avm_service_key(void *ctx, const struct dect_contacts *c, uint8_t key
 	int inbox = v->screen == AVM_INBOX, down;
 	char text[32];
 
-	(void)c;
 	if (!v->screen)
 		return 0;
+	if (v->screen == AVM_NUMBERS)
+		return numbers_key(v, c, key, act);
 	if (!inbox && v->calls && v->marked) {
 		/* a new call may have come in on top of it */
 		idx = dect_calls_index(v->calls, v->screen, v->tid, v->marked);
@@ -950,18 +1085,19 @@ static int avm_service_key(void *ctx, const struct dect_contacts *c, uint8_t key
 /*
  * The phonebook's service call ([CR 7490/A-0025 §1-3]). The handset draws its
  * own copy; it says so (0x45), is connected, and names the entry and the key
- * (0x3F, 0x46). Served: dialling. Every other key leads back to its phonebook.
+ * (0x3F, 0x46). Served: dialling, and the entry's numbers to choose from (the
+ * vendor's details on the right key; its options, on OK and the key below the
+ * display, are not known here). Every other key leads back to its phonebook.
  */
 static int avm_service(void *ctx, const struct dect_contacts *c,
 		       const uint8_t *esc, size_t n,
 		       struct dect_iwu_service *act)
 {
-	static const uint8_t keys[] = { 0x8A, 0xA1 }, own_book = AVM_SCREEN_BOOK;
+	static const uint8_t keys[] = { 0x8A, 0xA1 };
 	struct dect_vendor_hs *v = ctx;
 	const uint8_t *p, *sel = NULL;
 	const struct dect_contact *e = NULL;
 	const char *d;
-	char name[AVM_FULL_NAME];
 	size_t sel_n = 0;
 	unsigned i;
 	int served = 0;
@@ -1016,21 +1152,14 @@ static int avm_service(void *ctx, const struct dect_contacts *c,
 		  sel[4] == AVM_KEY_HEADSET)) {
 		d = number(e, sel_n >= 7u ? sel[5] | (unsigned)sel[6] << 8 : 0);
 		if (d && strlen(d) < sizeof(act->number)) {
-			strcpy(act->number, d);
-			/*
-			 * In G.726, which the service call has, the C6 stayed
-			 * silent both ways; after the change to G.722 there is
-			 * speech (observed 2026-12-24). It lists G.722 when it
-			 * locates.
-			 */
-			act->wideband = 1;
-			v->speaker = sel[4] == AVM_KEY_SPEAKER;
-			(void)full_name(e, name);
-			show_dialling(act, name, d);
+			book_dial(v, act, e, d, sel[4]);
 			return 1;
 		}
 	}
-	say(act, AVM_TAG_SCREEN, &own_book, 1);
+	if (e && (sel[4] == 0x83u || sel[4] == 0x89u || sel[4] == 0x9Au) &&
+	    numbers_open(v, act, e))
+		return 1;
+	own_book(v, act);
 	return 1;
 }
 
