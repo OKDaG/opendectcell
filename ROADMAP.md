@@ -224,6 +224,10 @@ All host-side modules below are built and PC-unit-tested (golden vectors / loopb
   - 2026-10-28: **two calls in parallel on our stack** (bench test 18) and internal calls both ways (test 19). Three at once not yet tried. Calls get their own call id since `9a13f74`; the line pool, call waiting and ringing several handsets are designed in `docs/lines-and-calls.md` (steps 1-3 built)
 
 ## Later
+- [ ] **The analogue phone port (FON) of the 7520/7530** (wanted, 2026-12-29): facts from a user's 7530 and the plan are in
+  [docs/analogue-port.md](docs/analogue-port.md). The first step is a bench card, F1.
+- [ ] **Optional vendor modules**, FRITZ!Fon first (wanted, 2026-12-29): rules in
+  [docs/vendor-specific-support.md](docs/vendor-specific-support.md) §8, issue #36.
 - [~] Port to the 7412 (VR9 SSC in SPI-slave mode, `kmod-opendectcell-lantiq`) and the 7362 SL (VR9 TDM)
   - 2026-10-29: the 7412 runs the base over the generic `kmod-lantiq-ssc-pcm` transport (its own repository, not `kmod-opendectcell-lantiq`): handsets register, SIP calls in and out with HD voice, internal calls (`docs/journals/bench-7412.md`). Open: the release packaging of the transport, a chip reset when a park cannot be verified, the 7362 SL
   - 2026-11-01: a 7362 SL runs OpenWrt 25.12.6 (`avm,fritz7362sl`). Checked against that release's sources (`docs/models/7362SL-DECT-analysis.md` §7): OpenWrt has **no USIF UART driver** (the firmware-load UART, GPIO11/12) and **no TDM pin group** in pinctrl; the PCM pins cannot reach the SSC, which drives the box's SPI NOR flash. Both kernel pieces are new drivers. The factory DECT block is in the urlader (`mtd2`) at 0x1985 (one box)

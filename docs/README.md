@@ -48,6 +48,7 @@ Where to start depends on what you want:
 | [phonebook.md](phonebook.md) | The handsets' phonebook from a CardDAV address book, both ways |
 | [diagnostics.md](diagnostics.md) | What the DECT Monitor shows, and where each value comes from |
 | [7412-stop-hang.md](7412-stop-hang.md) | The 7412's rare network death at a service stop: the evidence, the hypotheses, what was ruled out |
+| [analogue-port.md](analogue-port.md) | The analogue phone port of the 7520/7530: what is known and the plan (not built) |
 | [vendor-specific-support.md](vendor-specific-support.md) | Plan for handsets that need more than GAP and CAT-iq (manufacturer-specific commands); the O201 case and the DECT Command Finder |
 | [handset-variation-catalog.md](handset-variation-catalog.md) | Every variation of the basic DECT functions the standards permit (registration, call control, audio, display and features, old procedures too), with what we can send today and how to tell the result |
 | [images-plan.md](images-plan.md) | Ready-made OpenWrt images with the packages inside |

@@ -1,6 +1,7 @@
 # Vendor-specific handsets: a plan, with the Motorola O201 as the first case
 
-**Status: plan, 2026-11-02. Nothing here is built.** Written before the device
+**Status: plan, 2026-11-02. No vendor module is in this repository yet; on
+2026-12-29 the maintainer decided that they are wanted (§8).** Written before the device
 arrived; every statement about the O201's behaviour is a hypothesis until the
 first discovery run (§5) says otherwise.
 
@@ -360,3 +361,23 @@ are marked spec-permitted. What it says about the size of the work is in its int
 
 **Not built yet:** all of it. The decision of the maintainer (2026-11-05): the key `cc.progress_in_band` stays named; a generic
 "append octets to a message" profile key only when a second case cannot be named. Nothing here touches the Pi or waits for the soak.
+
+## 8. Decision of 2026-12-29: optional vendor modules are wanted
+
+**The maintainer's decision:** this repository takes optional modules for a vendor's own functions. The first is the one
+for AVM's FRITZ!Fon handsets (name and clock on the home screen, phonebook, call list, door call with picture; issue
+[#36](https://github.com/openDECTcell/opendectcell/issues/36)). A module for Gigaset's idle name and remote menu
+([#40](https://github.com/openDECTcell/opendectcell/issues/40)) may follow the same way. The standard stays the product and the
+default (AGENTS.md §1a).
+
+How it is done. These details follow from the rules we have; they can be discussed in the issue:
+
+| Question | Rule |
+|---|---|
+| Where | `src/libopendectcell/vendor/`, one module per vendor behind the interface of §3, step C |
+| Build | a Makefile switch (`make VENDOR=avm`), off by default. It is the one compile-time switch `libopendectcell` may have (AGENTS.md §1b.4). `make check` and `make cross` pass with it on and off |
+| Run time | only a handset whose profile says `vendor.module = ...` is served. Nothing changes for any other handset, also in a build that has the module |
+| Code outside the module | small general hooks that do nothing without a module. What a **standard** defines and the module needs (a service call, a codec change during a call) is ordinary library code: its own pull request, with the clause it follows and its own tests |
+| Public structs | a change needs an API version ([api-versions.md](api-versions.md)), because the controller has its own copy |
+| Facts | through the clean-room record, cited as `[CR ...]`, never from byte sequences posted in an issue. The firmware of the **base** is covered by AGENTS.md §2. Whether the firmware of the **handset itself** may be a source is not decided; until then nothing that rests on it is merged |
+| Size | small pull requests, each with an issue: the interface, name and clock, phonebook and dialling, call list and inbox, the door call last |
