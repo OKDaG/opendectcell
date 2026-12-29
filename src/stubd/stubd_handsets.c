@@ -637,13 +637,12 @@ static void ovr_say(void *ctx, unsigned line, const char *msg)
 	printf("profile: %s, line %u: %s\n", (const char *)ctx, line, msg);
 }
 
-static void profile_resolve(struct stubd *s, unsigned i)
+static void profile_override(struct stubd *s, unsigned i)
 {
 	char path[320], text[4096], desc[1024];
 	size_t n;
 	FILE *f;
 
-	profile_resolve_choice(s, i);
 	snprintf(path, sizeof(path), "%s/handset%u.override", OVERRIDE_DIR,
 		 hs_slot(s, i));
 	f = fopen(path, "r");
@@ -663,6 +662,31 @@ static void profile_resolve(struct stubd *s, unsigned i)
 	if (dect_profile_describe(&s->base.prof[i], desc, sizeof(desc)))
 		printf("profile: DECT %u with its own settings: %s\n",
 		       hs_slot(s, i), desc);
+}
+
+/*
+ * A capability the profile sets (cap.ngdect with trust.terminal_capability =
+ * no) holds from here on. dect_base_cap_tick() applies it only once the
+ * handset has proved itself on a link, and it is not in the .cap file: until
+ * then the first incoming call after a start went out without its call
+ * information (opendectcell-controller#25). A profile that no longer sets it
+ * gives way to what the handset last reported.
+ */
+static void profile_resolve(struct stubd *s, unsigned i)
+{
+	struct dect_hs_profile *hp = &s->base.prof[i];
+	int was_set = !hp->trust_terminal_capability && hp->cap_ngdect;
+
+	profile_resolve_choice(s, i);
+	profile_override(s, i);
+	if (!hp->trust_terminal_capability && hp->cap_ngdect) {
+		s->base.cap[i].known = 1;
+		s->base.cap[i].part3 = hp->cap_ngdect == 3;
+		s->base.cap[i].ng = hp->cap_ngdect >= 2;
+	} else if (was_set) {
+		memset(&s->base.cap[i], 0, sizeof(s->base.cap[i]));
+		cap_load(s, i);
+	}
 }
 
 /*

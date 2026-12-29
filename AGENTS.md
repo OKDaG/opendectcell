@@ -45,6 +45,11 @@ This sets what we reverse engineer and what we read:
   `{CC-RELEASE-COM}` and the reason the standard names (EN 300 175-5
   §17.3.2.1). We do not invent replies to proprietary content, and we do not
   chase a vendor feature because a handset asked for it.
+  **The one exception (maintainer, 2026-12-29): an optional vendor module**
+  in `src/libopendectcell/vendor/`, one per vendor, that serves only the
+  handsets whose profile names it and that the default build does not
+  contain. The FRITZ!Fon module of issue #36 is the first. Its rules are in
+  `docs/vendor-specific-support.md` §8.
 - **Manufacturer behaviour belongs in a device profile**, not in the general
   library -- a later, separate layer keyed on the handset, carrying quirks
   and vendor extensions. The library stays the standard.
@@ -85,7 +90,8 @@ alter their behaviour.**
    and the 7362 SL, so `-DBOARD_…` cannot separate them; pass a board key
    to `dect-stubd` as an option. Where a compile-time switch is truly
    needed: only in `dect-stubd` or the kernel module, never in
-   `libopendectcell` or its headers; off by default, so a build without it
+   `libopendectcell` or its headers (one exception: the switch that compiles
+   a vendor module in, `docs/vendor-specific-support.md` §8); off by default, so a build without it
    behaves exactly as the 7412 and 7520 run today; `make check` and
    `make cross` green with it on and off.
 5. **Record every change to shared code** (`dect-stubd`, the init script,

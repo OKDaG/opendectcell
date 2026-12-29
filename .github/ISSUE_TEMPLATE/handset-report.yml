@@ -13,7 +13,7 @@ body:
     id: box
     attributes:
       label: Box and OpenWrt version
-      placeholder: "FRITZ!Box 7520, OpenWrt 25.12.6"
+      placeholder: "FRITZ!Box 7520, OpenWrt 25.12.7"
     validations:
       required: true
   - type: input

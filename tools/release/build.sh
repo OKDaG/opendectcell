@@ -13,7 +13,7 @@
 #
 # TRANSPORTS="lantiq-ssc-pcm" builds only the 7412's transport (a release without the 7362 SL's);
 # a wanted transport that is not reachable stops the build unless ALLOW_MISSING_KMOD=1.
-# OPENWRT=25.12.6 picks the OpenWrt release (default: tools/release/OPENWRT_VERSION, the one
+# OPENWRT=25.12.7 picks the OpenWrt release (default: tools/release/OPENWRT_VERSION, the one
 # place the supported release is named); TAG=v0.3.0 makes the build
 # fail unless the tag matches PKG_VERSION in openwrt/net/opendectcell/Makefile.
 #
@@ -43,12 +43,6 @@ fi
 # source packages to compile, and the binary packages they make
 sources="opendectcell luci-app-opendectcell ucode-mod-opendectcell-uclient"
 packages="opendectcell opendectcell-baresip opendectcell-cell opendectcell-carddav ucode-mod-opendectcell-uclient luci-app-opendectcell"
-# Two of the baresip modules opendectcell-baresip depends on are shipped too. OpenWrt's
-# 25.12 feed lost them in December 2026: libmosquitto did not build, baresip's packaging
-# stopped at its mqtt module, and every module after it is missing. They are the unchanged
-# packages of the telephony feed, which the SDK builds here as dependencies anyway. Drop
-# this line when the feed has them again (docs/releasing.md).
-packages="$packages baresip-mod-mwi baresip-mod-srtp"
 case $target in
 ipq40xx/*) packages="$packages kmod-opendectcell-ipq40xx" ;;
 lantiq/*) packages="$packages kmod-opendectcell-lantiq" ;;

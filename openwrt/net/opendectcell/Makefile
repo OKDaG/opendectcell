@@ -3,12 +3,12 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=opendectcell
-PKG_VERSION:=0.3.7
+PKG_VERSION:=0.3.8
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/openDECTcell/opendectcell/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=92249b76d3ff58d30f2e88d192c8ce956233f87a12451a32f416d57c83669c1e
+PKG_HASH:=c35b473d167ebed735a2cb9660ffbf935814b9b83eb790562cf916f610fcb150
 
 PKG_LICENSE:=GPL-2.0-or-later GPL-2.0-only
 PKG_LICENSE_FILES:=LICENSE
