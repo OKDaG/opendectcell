@@ -5610,8 +5610,9 @@ void dect_base_suota_answer(struct dect_base *b, struct dect_link *l,
 		0x77u, 0x08u,	/* <<IWU-TO-IWU>>, length 8 */
 		0xc6u,		/* S/R = 1, PD 6: software upgrade over the air */
 		0x81u,		/* command 1: handset version available */
-		0xFFu, 0xFFu,	/* DelayMinutes = FFFFH: no delay. 0000H tells
-				 * the handset to start the download now. */
+		0xFFu, 0xFFu,	/* DelayMinutes = FFFFH: the delay is undefined.
+				 * 0000H tells the handset to start the
+				 * download now. */
 		0x00u,		/* URL2 to follow = 0: no URL follows */
 		0x80u,		/* user interaction = 0: not needed */
 		0x01u, 0x00u	/* the software version is present and empty:

@@ -323,6 +323,28 @@ static void test_suota_answer_once_with_exact_bytes(void)
 	logged[0] = '\0';		/* the later tests expect an empty log */
 }
 
+/* The same answer to a handset on a side link, once per check-in: another one holds the main link (issue #22). */
+static void test_suota_answer_on_a_side_link(void)
+{
+	/* FACILITY, <<IWU-TO-IWU>>: URL indication, no URL to follow, one octet of URL */
+	static const uint8_t url[] = { 0x64, 0x62, 0x77, 0x05, 0xc6, 0x82, 0x00, 0x01, 'x' };
+	struct dect_base b;
+
+	dect_base_init(&b);
+	b.ops = &ops;
+	dect_base_conn_up(&b, 1, 0);
+	b.main_link.link.cc.state = DECT_CC_ST_ACTIVE;	/* busy, so handle 2 gets a side link */
+	dect_base_conn_up(&b, 2, 0);
+	log_all[0] = '\0';
+	hs_sends(&b, 2, url, sizeof(url));
+	CHECK(strstr(log_all, "suota: the handset asked") != NULL);
+	CHECK(b.side[0].active && b.side[0].handle == 2);
+	CHECK(b.side[0].link.lapc.outstanding || b.side[0].link.lapc.txq_count || b.side[0].link.ciss_n);
+	CHECK_EQ(b.main_link.link.lapc.outstanding + (int)b.main_link.link.lapc.txq_count + (int)b.main_link.link.ciss_n, 0);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
 int main(void)
 {
 	struct dect_base b;
@@ -332,6 +354,7 @@ int main(void)
 	test_verbose_logs_a_side_link();
 	test_progress_in_band_follows_the_profile();
 	test_suota_answer_once_with_exact_bytes();
+	test_suota_answer_on_a_side_link();
 	dect_base_init(&b);
 	b.n_hs = 3;
 	b.hs[0].slot = 1;
