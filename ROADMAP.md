@@ -4,7 +4,7 @@
 
 - **Done:** the DECT base works on a FRITZ!Box 7520 and a 7412 (and as a cell on the 7362 SL). Handsets register,
   ring and talk with HD voice, encrypted; calls go out and come in over SIP through baresip; everything is set up in
-  LuCI; signed packages and ready-made images are built by GitHub Actions (0.3.7, a pre-release). User-level
+  LuCI; signed packages and ready-made images are built by GitHub Actions (0.3.8, a pre-release). User-level
   summary: [docs/status.md](docs/status.md).
 - **The controller exists** (separate repo `opendectcell-controller`): it runs the DECT stack for many boxes (cells), with
   SIP lines, a web interface, roaming of handsets between cells, organisations and per-user privacy. A 7520 and a 7412

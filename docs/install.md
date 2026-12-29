@@ -33,7 +33,6 @@ cable.
 | `opendectcell-…_<arch>.apk` | the DECT base: firmware loader, daemon, service | yes |
 | `luci-app-opendectcell-…_all.apk` | web pages: Network > DECT and Status > DECT ([luci-manual.md](luci-manual.md)) | recommended |
 | `opendectcell-baresip-…_<arch>.apk` | SIP: connects the handsets' lines to a SIP provider or telephone system | for phone calls outside the house |
-| `baresip-mod-mwi-…_<arch>.apk`, `baresip-mod-srtp-…_<arch>.apk` | two parts of OpenWrt's SIP program baresip that OpenWrt's own package server does not have at the moment; releases up to 0.3.7 do not include them | with `opendectcell-baresip`, if the release has them |
 
 `<arch>` is `arm_cortex-a7_neon-vfpv4` for the 7520/7530 and
 `mips_24kc` for the 7412. `SHA256SUMS` lists every file's checksum, and
@@ -70,7 +69,7 @@ repeated it. It replaces FRITZ!OS. The general description is on the
    download server, the 7412's `…-avm_fritz7412-initramfs-kernel.bin` of the OpenWrt version the release names.
 2. Switch the box on and, within the first seconds, start OpenWrt from memory:
    ```sh
-   python3 eva_ramboot.py 192.168.178.1 openwrt-25.12.6-lantiq-xrx200-avm_fritz7412-initramfs-kernel.bin
+   python3 eva_ramboot.py 192.168.178.1 openwrt-25.12.7-lantiq-xrx200-avm_fritz7412-initramfs-kernel.bin
    ```
 3. The box now answers on 192.168.1.1 (the PC needs an address there, such as 192.168.1.2/24). Log in with
    `ssh root@192.168.1.1` and run `fritz_tffs_nand -d /dev/mtd1 -n linux_fs_start`. It should print `0`. If it prints
@@ -99,13 +98,10 @@ fetches what openDECTcell builds on, such as baresip, from OpenWrt.
    openDECTcell key, not OpenWrt's. Open System > Administration, tab
    *Repo Public Keys*, paste the content of `opendectcell-signing-key.pem` from
    the release and press *Add key*. Without this, the upload below ends in
-   "UNTRUSTED signature". **Release 0.3.7 is an exception:** it was built by
-   hand and does not carry the project's key, so the web interface refuses its
-   packages. Install them on the command line, see below.
+   "UNTRUSTED signature".
 2. Open System > Software and press *Update lists…*.
 3. Press *Upload Package…* and install the files one by one, in this order:
    the kernel module, `opendectcell`, `luci-app-opendectcell`, and for SIP
-   the two `baresip-mod-…` files (if the release has them), then
    `opendectcell-baresip`.
 
 ### On the command line
@@ -126,11 +122,11 @@ apk update
 apk add ./kmod-opendectcell-*.apk ./opendectcell-[0-9]*.apk ./luci-app-opendectcell-*.apk
 ```
 
-**Release 0.3.7** is not signed with the project's key (its release text says so), and there is no key file in it.
-After `sha256sum -c` has said OK, add `--allow-untrusted` to the `apk add` line. Its images need nothing.
+**Release 0.3.7** (the one before) was built by hand and is not signed with the project's key. If you need it, add
+`--allow-untrusted` to the `apk add` line after `sha256sum -c` has said OK.
 
 For SIP add `./opendectcell-baresip-*.apk` to the same line (or install it later the
-same way), and with it `./baresip-mod-*.apk` if the release has these files.
+same way).
 
 ## 3. The DECT chip firmware
 
