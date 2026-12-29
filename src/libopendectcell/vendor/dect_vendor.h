@@ -44,7 +44,10 @@ struct dect_vendor_ops {
 	/*
 	 * A NWK message from the handset, len > 0, after the standard's own
 	 * handling: radio data, not to be trusted. A word for the log if it was
-	 * the module's, else NULL.
+	 * the module's, else NULL. With struct dect_base_cfg.auth_first the
+	 * base calls rx and poll only once the handset has proved its key on
+	 * this link; one message with an <<ESCAPE-TO-PROPRIETARY>> from before
+	 * is held and comes first.
 	 */
 	const char *(*rx)(void *state, const uint8_t *msg, size_t len);
 	/*
@@ -58,8 +61,9 @@ struct dect_vendor_ops {
 		       uint8_t *out, size_t cap, const char **what);
 	/*
 	 * Something to say, or an answer to wait for: a handset without a link
-	 * is paged for it, once per location registration, and a link paged up
-	 * is kept a little longer.
+	 * is paged for it, once per location registration, a link paged up is
+	 * kept a little longer, and a handset that has not proved its key is
+	 * asked for it.
 	 */
 	int (*busy)(const void *state);
 	/* The link went; what was not acknowledged was perhaps not heard. */

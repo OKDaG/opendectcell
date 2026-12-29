@@ -5,6 +5,7 @@
  */
 #include "check.h"
 #include "../src/libopendectcell/dect_base.h"
+#include "../src/libopendectcell/dect_dsaa.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -639,6 +640,130 @@ static void test_vendor_module_pages_once(void)
 	n_sent = 0;
 }
 
+/* The handset's answer to the challenge on link l, with the key uak. */
+static void hs_proves(struct dect_base *b, uint8_t h, struct dect_link *l, const uint8_t *uak)
+{
+	uint8_t ks[DECT_AUTH_KEY_LEN], dck[DECT_CIPHER_KEY_LEN], res[DECT_AUTH_RES_LEN], m[16];
+	size_t n;
+
+	dect_dsaa_a11(uak, l->mm.rs, ks);
+	dect_dsaa_a12(ks, l->mm.rand_f, dck, res);
+	n = dect_nwk_build_hdr(m, sizeof(m), DECT_PD_MM, DECT_TI_RESPONDER, 0, DECT_MM_AUTHENTICATION_REPLY);
+	n = dect_nwk_put_ie(m, sizeof(m), n, DECT_IE_RES, res, DECT_AUTH_RES_LEN);
+	l->lapc.outstanding = 0;
+	hs_sends(b, h, m, n);
+}
+
+/*
+ * With auth_first a module hears and says nothing before the handset has proved its key. What the handset said before is
+ * held, one message, and heard first after the proof; the module's news ask for the proof on a link without a call.
+ */
+static void test_vendor_module_waits_for_the_proof(void)
+{
+	static const uint8_t uak[16] = { 1, 2, 3 }, wrong[16] = { 9 };
+	static const uint8_t second[] = { 0x64, 0x62, 0x7b, 0x01, 0x02 };
+	struct dect_base b;
+	struct dect_link *l;
+	struct fake_state *s = vendor_fake(&b, 0);
+	unsigned side;
+
+	for (side = 0; side < 2u; side++) {
+		uint8_t h = (uint8_t)(side + 1u);
+
+		vendor_base(&b, 1);
+		b.cfg.auth_first = 1;
+		memcpy(b.rec.uak, uak, sizeof(uak));
+		b.rec.uak_valid = 1;
+		if (side) {
+			b.main_link.link.cc.state = DECT_CC_ST_ACTIVE;
+			dect_base_conn_up(&b, h, 0);
+		} else {
+			dect_base_conn_down(&b, 1, 0);
+			dect_base_conn_up(&b, 1, 0);
+		}
+		l = side ? &b.side[0].link : &b.main_link.link;
+		log_all[0] = '\0';
+		dect_link_set_tx_log(l, tx_keep, NULL);
+		tx_count = 0;
+		CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+		dect_base_vendor_tick(&b, 100);
+		CHECK_EQ(tx_count, 0u);			/* nothing to say: not asked */
+		CHECK_EQ(s->polls | s->rx, 0u);
+
+		/* a question: held, and the challenge goes out in place of the answer */
+		hs_sends(&b, h, vendor_ask, sizeof(vendor_ask));
+		CHECK_EQ(s->rx | s->polls, 0u);
+		CHECK_EQ(next_tx(l), DECT_MM_AUTHENTICATION_REQUEST);
+		CHECK_EQ(l->mm.cipher_state, DECT_MM_CIPHER_WAIT_REPLY);
+		hs_sends(&b, h, second, sizeof(second));	/* one is held, no more */
+		dect_base_vendor_tick(&b, 200);
+		CHECK_EQ(next_tx(l), 0u);
+		CHECK_EQ(s->rx | s->polls, 0u);
+
+		/* the proof: the first question is heard before anything else, and answered */
+		sent_prim = 0;
+		hs_proves(&b, h, l, uak);
+		CHECK_EQ(l->mm.authenticated, 1u);
+		CHECK(s->rx >= 1u);
+		CHECK_EQ(strstr(log_all, "vendor: DECT 1: test: a test\n") != NULL, 1);
+		tx_count = 0;
+		l->lapc.outstanding = 0;
+		dect_base_drain(&b, side ? 0 : -1, 300);
+		dect_base_vendor_tick(&b, 300);
+		CHECK(strstr(log_all, "vendor: DECT 1: test: the answer sent\n") != NULL);
+	}
+
+	/* news on a link we paged up: the date and time wait for the proof too, and then the news go first */
+	vendor_base(&b, 1);
+	b.cfg.auth_first = 1;
+	memcpy(b.rec.uak, uak, sizeof(uak));
+	b.rec.uak_valid = 1;
+	l = &b.main_link.link;
+	dect_base_conn_down(&b, 1, 0);
+	dect_base_conn_up(&b, 1, 0);
+	dect_link_set_tx_log(l, tx_keep, NULL);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	dect_base_vendor_tick(&b, 900);
+	s->due = 1;
+	b.page_want = 1;
+	b.tu.in_round = 1;
+	b.tu.st = DECT_BASE_TIME_PAGING;
+	b.tu.answered = 1;
+	tx_count = 0;
+	dect_base_time_tick(&b, 1000);
+	CHECK_EQ(next_tx(l), DECT_MM_AUTHENTICATION_REQUEST);
+	CHECK_EQ(b.tu.st, DECT_BASE_TIME_PAGING);
+	dect_base_time_tick(&b, 1100);
+	CHECK_EQ(next_tx(l), 0u);			/* asked once */
+	hs_proves(&b, 1, l, uak);
+	CHECK_EQ(s->polls > 0u, 1);
+	dect_base_time_tick(&b, 1200);
+	CHECK_EQ(b.tu.st, DECT_BASE_TIME_SENT);
+
+	/* another handset under that name: nothing for it, not asked again, and a call on the link is asked anew */
+	vendor_base(&b, 1);
+	b.cfg.auth_first = 1;
+	memcpy(b.rec.uak, uak, sizeof(uak));
+	b.rec.uak_valid = 1;
+	dect_base_conn_down(&b, 1, 0);
+	dect_base_conn_up(&b, 1, 0);
+	dect_link_set_tx_log(l, tx_keep, NULL);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	hs_sends(&b, 1, vendor_ask, sizeof(vendor_ask));
+	CHECK_EQ(next_tx(l), DECT_MM_AUTHENTICATION_REQUEST);
+	hs_proves(&b, 1, l, wrong);
+	CHECK_EQ(l->mm.authenticated, 0u);
+	s->due = 1;
+	dect_base_vendor_tick(&b, 400);
+	dect_base_vendor_tick(&b, 500);
+	CHECK_EQ(next_tx(l), 0u);
+	CHECK_EQ(s->rx | s->polls, 0u);
+	CHECK_EQ(b.main_link.cipher_started, 0);
+	CHECK_EQ(l->mm.cipher_state, DECT_MM_CIPHER_NONE);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
 /* The round that paged a handset up keeps its link while the module is busy, but not for ever. */
 static void test_vendor_module_keeps_the_link(void)
 {
@@ -713,6 +838,7 @@ int main(void)
 	test_vendor_module_follows_the_profile();
 	test_vendor_module_waits_its_turn();
 	test_vendor_module_leaves_room();
+	test_vendor_module_waits_for_the_proof();
 	test_vendor_module_pages_once();
 	test_vendor_module_keeps_the_link();
 	test_vendor_module_on_a_side_link();

@@ -90,6 +90,14 @@ struct dect_link {
 	uint8_t  auth_required;
 	uint8_t  iwu_held[DECT_LAPC_MSG_MAX];
 	size_t   iwu_held_len;
+	/*
+	 * The same for the handset's vendor module, the owner's to use: a message with an
+	 * <<ESCAPE-TO-PROPRIETARY>> from before the proof, and whether the proof was asked for (1)
+	 * and not given (2).
+	 */
+	uint8_t  vendor_held[DECT_LAPC_MSG_MAX];
+	size_t   vendor_held_len;
+	uint8_t  vendor_asked;
 	uint32_t lce_bad_ti;		/* LCE messages ignored: F = 1 or TV != 0 */
 	/*
 	 * Optional: may the handset with this IPUI get call status? Asked

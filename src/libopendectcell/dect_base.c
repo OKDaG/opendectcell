@@ -3505,6 +3505,77 @@ static int vendor_busy(struct dect_base *b, int i)
 	return ops && ops->busy && ops->busy(vendor_state(b, i));
 }
 
+/*
+ * With cfg.auth_first a module works only for a handset that has proved its
+ * key, as list access does (dect_link.h, auth_required). A call or a location
+ * registration brings the proof. On a link without either, one we paged up for
+ * the module's news, we ask for it here. 1 while the answer is awaited.
+ */
+static int vendor_prove(struct dect_base *b, struct dect_link *l, uint64_t now)
+{
+	struct dect_base_link *bl = &b->main_link;
+	int i = l->mm.adopted;
+	const uint8_t *uak;
+	unsigned k;
+
+	for (k = 0; k < DECT_BASE_SIDES; k++)
+		if (l == &b->side[k].link)
+			bl = &b->side[k];
+	if (dect_base_call_auth_ok(b, l) || dect_cc_busy(&l->cc))
+		return 0;
+	if (l->vendor_asked == 1 && l->mm.cipher_state == DECT_MM_CIPHER_FAILED) {
+		/* once is enough; a call on this link asks again */
+		l->vendor_asked = 2;
+		dect_base_log(b, "vendor: DECT %u: it did not prove its key",
+			      dect_base_slot(b, (unsigned)i));
+		l->mm.cipher_state = DECT_MM_CIPHER_NONE;
+		bl->cipher_started = bl->cipher_done = 0;
+	}
+	if (l->vendor_asked)
+		return l->mm.cipher_state == DECT_MM_CIPHER_WAIT_REPLY;
+	if ((!l->vendor_held_len && !vendor_busy(b, i)) || !vendor_of(b, i) ||
+	    l->mm.cipher_state != DECT_MM_CIPHER_NONE ||
+	    (l->mm.peer_cap.present && !l->mm.stats.located))
+		return 0;
+	uak = dect_base_uak(b, (unsigned)i);
+	if (!uak)
+		return 0;
+	l->vendor_asked = 1;
+	bl->cipher_started = 1;
+	bl->cipher_done = 0;
+	dect_base_cipher_start(b, bl, uak);
+	dect_base_log(b, "vendor: DECT %u: authenticating the handset first",
+		      dect_base_slot(b, (unsigned)i));
+	dect_link_drain(l, now);
+	pump(b, bl);
+	return 1;
+}
+
+static void vendor_hear(struct dect_base *b, int i, const uint8_t *msg,
+			size_t len)
+{
+	const struct dect_vendor_ops *ops = vendor_of(b, i);
+	const char *what = ops && ops->rx ? ops->rx(vendor_state(b, i), msg, len)
+					  : NULL;
+
+	if (what)
+		dect_base_log(b, "vendor: DECT %u: %s: %s",
+			      dect_base_slot(b, (unsigned)i), ops->name, what);
+}
+
+/* May the module hear and answer the handset on link l? Then it hears first what was held. */
+static int vendor_open(struct dect_base *b, struct dect_link *l)
+{
+	size_t n = l->vendor_held_len;
+
+	if (!dect_base_call_auth_ok(b, l))
+		return 0;
+	l->vendor_held_len = 0;
+	if (n)
+		vendor_hear(b, l->mm.adopted, l->vendor_held, n);
+	return 1;
+}
+
 /* The next message of the module of the handset that link l has adopted. */
 static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
 {
@@ -3515,7 +3586,7 @@ static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
 	size_t n;
 
 	/* one of its messages at a time: the other places are for the base's own notices */
-	if (!ops || !ops->poll || l->ciss_n)
+	if (!ops || !ops->poll || !vendor_open(b, l) || l->ciss_n)
 		return;
 	/* a handset that locates has said what it can do, and is not through yet */
 	n = ops->poll(vendor_state(b, i), now, dect_cc_busy(&l->cc) ||
@@ -3534,15 +3605,24 @@ static void vendor_rx(struct dect_base *b, struct dect_link *l,
 {
 	int i = l->mm.adopted;
 	const struct dect_vendor_ops *ops = vendor_of(b, i);
-	const char *what;
+	struct dect_nwk_hdr h;
+	const uint8_t *ies;
+	size_t ies_len, n;
 
 	if (!ops || !ops->rx || !ind->nwk_len)
 		return;
-	what = ops->rx(vendor_state(b, i), ind->nwk, ind->nwk_len);
-	if (!what)
+	if (!vendor_open(b, l)) {
+		/* one message that may be the vendor's waits for the proof, a second one is dropped */
+		if (!l->vendor_held_len && ind->nwk_len <= sizeof(l->vendor_held) &&
+		    dect_nwk_parse(ind->nwk, ind->nwk_len, &h, &ies, &ies_len) >= 0 &&
+		    dect_nwk_find_ie(ies, ies_len, DECT_IE_ESCAPE_TO_PROPRIETARY, &n)) {
+			memcpy(l->vendor_held, ind->nwk, ind->nwk_len);
+			l->vendor_held_len = ind->nwk_len;
+		}
+		(void)vendor_prove(b, l, now);
 		return;
-	dect_base_log(b, "vendor: DECT %u: %s: %s",
-		      dect_base_slot(b, (unsigned)i), ops->name, what);
+	}
+	vendor_hear(b, i, ind->nwk, ind->nwk_len);
 	vendor_send(b, l, now);
 }
 
@@ -3555,6 +3635,7 @@ static void vendor_located(struct dect_base *b, struct dect_link *l,
 
 	if (!ops)
 		return;
+	(void)vendor_open(b, l);	/* the {LOCATE-REQUEST} itself, before the proof in it */
 	if (ops->located)
 		ops->located(vendor_state(b, i));
 	b->vendor[i].paged = 0;
@@ -3576,6 +3657,7 @@ void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
 		l = dect_base_link_known(b, (int)i);
 		if (l) {
 			v->linked = 1;
+			(void)vendor_prove(b, l, now);
 			vendor_send(b, l, now);
 			continue;
 		}
@@ -3926,6 +4008,9 @@ void dect_base_time_tick(struct dect_base *b, uint64_t now)
 			b->page_want &= ~(1u << i);
 			(void)dect_base_mwi_send(b, l, (unsigned)i);
 			(void)dect_base_missed_send(b, l, (unsigned)i);
+			/* a FRITZ!Fon C6 may release the link after the time, see main_mail() */
+			if (vendor_prove(b, l, now))
+				return;
 			vendor_send(b, l, now);
 			if (tu->with_time && base_clock(b, &dt, &off_s) &&
 			    dect_link_send_time(l, &dt) == 0) {
@@ -5449,7 +5534,8 @@ int dect_base_side_promote(struct dect_base *b, unsigned k,
 	ml->cipher_started = ml->link.mm.cipher_state != DECT_MM_CIPHER_NONE;
 	ml->cipher_done = ml->link.mm.cipher_state == DECT_MM_CIPHER_READY ||
 			  ml->link.mm.cipher_state == DECT_MM_CIPHER_FAILED;
-	sl->cipher_done = 1;	/* the old main's was the main link's to do */
+	/* the old main's was the main link's to do, but for a module's challenge under way */
+	sl->cipher_done = sl->link.mm.cipher_state != DECT_MM_CIPHER_WAIT_REPLY;
 	ml->cipher_reject_seen = 0;
 	ml->auth_refused = 0;
 	ml->cipher_timeout_seen = 0;
