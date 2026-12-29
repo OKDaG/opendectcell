@@ -1430,13 +1430,15 @@ static int link_is_own(struct dect_base *b, int p, unsigned t, uint64_t now)
 	       b->last_handle[t] == bl->handle + 1u && link_take(b, p, t);
 }
 
-static void main_swap(struct dect_base *b, unsigned k, int old_main, unsigned t);
+static int main_swap(struct dect_base *b, unsigned k, int old_main, unsigned t);
+static void side_release(struct dect_base *b, unsigned k);
 
 /* The ring target holds a side link: bring it to the main link, where the ring is. */
 static void ring_link_to_main(struct dect_base *b, uint64_t now)
 {
 	struct dect_base_link *ml = &b->main_link;
 	unsigned t = b->ring.hs, k;
+	int pending;
 
 	for (k = 0; k < DECT_BASE_SIDES; k++) {
 		struct dect_base_link *sl = &b->side[k];
@@ -1444,12 +1446,14 @@ static void ring_link_to_main(struct dect_base *b, uint64_t now)
 		if (!sl->active || sl->lane >= 0 || dect_base_link_use(&sl->link) ||
 		    !(sl->adopted == (int)t || link_is_own(b, (int)k, t, now)))
 			continue;
-		main_swap(b, k, ml->active ? ml->link.mm.adopted : -1, t);
+		pending = main_swap(b, k, ml->active ? ml->link.mm.adopted : -1, t);
 		dect_cc_set_busy(&ml->link.cc, 0);
 		dect_cc_set_busy(&sl->link.cc, !b->cfg.two_calls);
 		dect_base_log(b, "ring: DECT %u holds handle %u, a side link -- "
 			      "it is the main link now", dect_base_slot(b, t),
 			      (unsigned)ml->handle);
+		if (pending)
+			side_release(b, k);
 		return;
 	}
 }
@@ -5406,15 +5410,43 @@ int dect_base_side_start(struct dect_base *b, uint8_t handle)
 	return (int)k;
 }
 
-/* Side link k and the main link change places; the new main link serves t unless it has adopted another record. */
-static void main_swap(struct dect_base *b, unsigned k, int old_main, unsigned t)
+/*
+ * The main link's call has ended and dect_base_nlr_tick() has not released
+ * the link yet. Asked before dect_base_serve(): a link that adopted no one
+ * is the current record's.
+ */
+static int nlr_pending(const struct dect_base *b)
+{
+	const struct dect_base_link *ml = &b->main_link;
+	unsigned i = ml->link.mm.adopted >= 0 ? (unsigned)ml->link.mm.adopted
+					      : b->cur;
+
+	return ml->active && b->cfg.nlr &&
+	       (ml->nlr_armed || ml->cc_was_busy) &&
+	       (i >= b->n_hs || b->prof[i].lce_release_after_call);
+}
+
+/* Another connection is the main link now: what was pending was the last one's. */
+static void nlr_clear(struct dect_base_link *ml)
+{
+	ml->nlr_armed = 0;
+	ml->nlr_disc_at = 0;
+	ml->cc_was_busy = 0;
+}
+
+/*
+ * Side link k and the main link change places; the new main link serves t unless it has adopted another record.
+ * 1: the old main link's release after a call was pending. The caller releases it (side_release()).
+ */
+static int main_swap(struct dect_base *b, unsigned k, int old_main, unsigned t)
 {
 	struct dect_base_link *ml = &b->main_link, *sl = &b->side[k];
 	struct dect_link tmp;
 	uint64_t up;
-	int active;
+	int active, pending = nlr_pending(b);
 	uint8_t h;
 
+	nlr_clear(ml);
 	tmp = ml->link;
 	ml->link = sl->link;
 	sl->link = tmp;
@@ -5465,6 +5497,15 @@ static void main_swap(struct dect_base *b, unsigned k, int old_main, unsigned t)
 	ml->cipher_timeout_seen = 0;
 	ml->path_on = 0;
 	ml->time_sent_for = 0;
+	return pending;
+}
+
+/* The link that main_swap() put aside had its release pending: side links have no release tick. */
+static void side_release(struct dect_base *b, unsigned k)
+{
+	dect_base_log(b, "link: its call has ended -- releasing the side link "
+		      "on handle %u", (unsigned)b->side[k].handle);
+	chip_mail(b, 0x0202u, &b->side[k].handle, 1);
 }
 
 int dect_base_side_promote(struct dect_base *b, unsigned k,
@@ -5473,7 +5514,7 @@ int dect_base_side_promote(struct dect_base *b, unsigned k,
 	struct dect_base_link *ml = &b->main_link, *sl = &b->side[k];
 	size_t tgt_len;
 	const uint8_t *tgt = dect_base_ring_port_id(b, &tgt_len);
-	int old_main;
+	int old_main, pending;
 
 	/* not mid-enrolment either: a side link cannot persist a key */
 	if (b->ring.state != DECT_BASE_RING_WAIT_PAGE_RESP || !ml->active ||
@@ -5485,7 +5526,7 @@ int dect_base_side_promote(struct dect_base *b, unsigned k,
 		return 0;
 	old_main = ml->link.mm.adopted >= 0 ? ml->link.mm.adopted :
 		   ml->link.mm.port_id_len ? (int)b->cur : -1;
-	main_swap(b, k, old_main, b->ring.hs);
+	pending = main_swap(b, k, old_main, b->ring.hs);
 	dect_base_log(b, "ring: page response on side link %u -- promoted to "
 		      "the main link; handle %u (record %d) is a side link now",
 		      ml->handle, sl->handle, old_main);
@@ -5493,6 +5534,8 @@ int dect_base_side_promote(struct dect_base *b, unsigned k,
 	dect_link_drain(&ml->link, now);
 	pump(b, ml);
 	pump(b, sl);
+	if (pending)
+		side_release(b, k);
 	return 1;
 }
 
@@ -5575,9 +5618,11 @@ static void side_down(struct dect_base *b, unsigned k)
  * it, and a handset on a link answers no page, so an internal call to a
  * FRITZ!Fon C6 went unheard (7490, 2026-12-24). It is not released: a C6
  * comes back at once, and two of them then threw each other off the main
- * link every 3 s. Only with no side link free it is.
+ * link every 3 s. It is only with no side link free, or when its call has
+ * just ended and the release is pending: side links have no release tick,
+ * so it goes at once, without the wait for the {CC-RELEASE-COM}.
  */
-static void main_aside(struct dect_base *b)
+static void main_aside(struct dect_base *b, int pending)
 {
 	struct dect_base_link *ml = &b->main_link, *sl = NULL;
 	unsigned k;
@@ -5585,9 +5630,10 @@ static void main_aside(struct dect_base *b)
 	for (k = 0; k < DECT_BASE_SIDES && !sl; k++)
 		if (!b->side[k].active)
 			sl = &b->side[k];
-	if (!sl) {
-		dect_base_log(b, "link: no side link free -- releasing the idle "
-			      "link on handle %u", (unsigned)ml->handle);
+	if (!sl || pending) {
+		dect_base_log(b, "link: %s -- releasing the idle link on handle "
+			      "%u", pending ? "its call has ended" :
+			      "no side link free", (unsigned)ml->handle);
 		chip_mail(b, 0x0202u, &ml->handle, 1);
 		return;
 	}
@@ -5598,6 +5644,7 @@ static void main_aside(struct dect_base *b)
 	sl->handle = ml->handle;
 	sl->active = 1;
 	sl->lane = -1;
+	sl->cipher_done = ml->cipher_done;	/* or the key goes out twice */
 	/* what it said so far was the main link's to answer */
 	sl->adopted = sl->link.mm.adopted;
 	sl->located_seen = sl->link.mm.stats.located;
@@ -5631,6 +5678,7 @@ void dect_base_conn_up(struct dect_base *b, uint8_t handle, uint64_t now)
 		    ml->link.mm.state == DECT_MM_WAIT_AUTH ||
 		    b->ring.state == DECT_BASE_RING_WAIT_PAGE_RESP);
 	int k = side_of(b, handle);
+	int pending;
 
 	if (busy && handle == ml->handle) {
 		dect_base_log(b, "reg: connection up (handle %u) repeated while "
@@ -5666,6 +5714,7 @@ void dect_base_conn_up(struct dect_base *b, uint8_t handle, uint64_t now)
 			      "is doing.", handle, ml->handle);
 		return;
 	}
+	pending = nlr_pending(b);
 	/* a new connection is nobody's yet; default to the ring target */
 	(void)dect_base_serve(b, b->ring.state == DECT_BASE_RING_IDLE ||
 			      b->ring.state == DECT_BASE_RING_DONE
@@ -5673,7 +5722,9 @@ void dect_base_conn_up(struct dect_base *b, uint8_t handle, uint64_t now)
 	if (k >= 0)
 		side_down(b, (unsigned)k);	/* the main link takes it */
 	if (ml->active && handle != ml->handle)
-		main_aside(b);
+		main_aside(b, pending);
+	if (!ml->active || handle != ml->handle)
+		nlr_clear(ml);
 	dect_base_main_open(b, handle);
 	b->main_up_ms = now;
 	link_up(b, -1);
@@ -5808,6 +5859,66 @@ static void note_handle(struct dect_base *b, const struct dect_base_link *bl)
 	b->last_handle[mm->adopted] = (uint8_t)(bl->handle + 1u);
 }
 
+void dect_base_suota_answer(struct dect_base *b, struct dect_link *l,
+			    const struct dect_link_ind *ind)
+{
+	static const uint8_t no_update[] = {
+		0x77u, 0x08u,	/* <<IWU-TO-IWU>>, length 8 */
+		0xc6u,		/* S/R = 1, PD 6: software upgrade over the air */
+		0x81u,		/* command 1: handset version available */
+		0xFFu, 0xFFu,	/* DelayMinutes = FFFFH: the delay is undefined.
+				 * 0000H tells the handset to start the
+				 * download now. */
+		0x00u,		/* URL2 to follow = 0: no URL follows */
+		0x80u,		/* user interaction = 0: not needed */
+		0x01u, 0x00u	/* the software version is present and empty:
+				 * no update exists */
+	};
+	uint8_t msg[DECT_LAPC_MSG_MAX];
+	const uint8_t *c;
+	size_t n, ie_len = 0;
+	int asked = 0;
+
+	if (ind->nwk_len < 4 || ind->nwk[1] != DECT_CISS_FACILITY)
+		return;
+	/* The SUOTA command rides in a <<IWU-TO-IWU>> element after the two
+	 * header octets. */
+	c = dect_nwk_find_ie(ind->nwk + 2, ind->nwk_len - 2, 0x77u, &ie_len);
+	if (c && ie_len >= 2 && c[0] == 0xc6u) {
+		unsigned cmd = c[1] & 0x7fu;
+		/*
+		 * Answer only after the last URL indication; the handset
+		 * ignores an earlier answer. A split URL counts down in
+		 * 'URL to follow' (7.5.5.2.1). With no URL indication,
+		 * answer after the version indication.
+		 */
+		if ((cmd == 2u && ie_len >= 3 && (c[2] & 0x7fu) == 0u) ||
+		    (cmd == 0u && ie_len >= 5 && (c[4] & 0x7fu) == 0u))
+			asked = 1;
+	}
+	if (!asked)
+		return;
+	n = dect_nwk_build_hdr(msg, sizeof(msg), DECT_PD_CISS,
+			       DECT_TI_RESPONDER, DECT_TIME_FACILITY_TI,
+			       DECT_CISS_FACILITY);
+	if (!n)
+		return;
+	if (l->mm.port_id_len) {
+		n = dect_nwk_put_ie(msg, sizeof(msg), n,
+				    DECT_IE_PORTABLE_IDENTITY,
+				    l->mm.port_id, l->mm.port_id_len);
+		if (!n)
+			return;
+	}
+	if (n + sizeof(no_update) > sizeof(msg))
+		return;
+	memcpy(msg + n, no_update, sizeof(no_update));
+	n += sizeof(no_update);
+	if (dect_link_send_ciss(l, msg, n) == 0)
+		dect_base_log(b, "suota: the handset asked for a firmware "
+			      "update -- answered: no update available");
+}
+
 static void main_mail(struct dect_base *b, const struct dect_mail *m,
 		      uint64_t now)
 {
@@ -5900,6 +6011,8 @@ static void main_mail(struct dect_base *b, const struct dect_mail *m,
 			      : "ignored (7.4.2.2)");
 	}
 
+	/* A SUOTA check-in can ride in this FACILITY (TS 102 527-4, 7.6.2.2). */
+	dect_base_suota_answer(b, &ml->link, &ind);
 	dect_base_main_page_response(b, &ind, now);
 
 	/*
@@ -5975,6 +6088,8 @@ static void side_mail(struct dect_base *b, unsigned k,
 			      "not subscribed to (handle %u, release reason "
 			      "0x0a)", sl->handle);
 	}
+	/* A SUOTA check-in on this link gets the same answer. */
+	dect_base_suota_answer(b, &sl->link, &ind);
 	/*
 	 * Ringing has started and a locating handset took the main link
 	 * first, so the target's page response lands here (12d, 2026-10-25:

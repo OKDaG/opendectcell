@@ -713,6 +713,78 @@ static void test_sock_perms(void)
 	unlink(path);
 }
 
+static void put_file(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "w");
+
+	CHECK(f != NULL);
+	if (f) {
+		fputs(text, f);
+		fclose(f);
+	}
+}
+
+/* A capability the profile sets holds from the start, not from the handset's first proof (opendectcell-controller#25). */
+static void test_profile_sets_the_capability(void)
+{
+	static struct stubd s;
+	char dir[] = "build/cap-XXXXXX", store[64], p_mfr[64], p_dev[64], p_plain[64], p_pick[80], p_cap[80];
+	int quiet;
+
+	CHECK(mkdtemp(dir) != NULL);
+	snprintf(store, sizeof(store), "%s/sub.1", dir);
+	snprintf(p_mfr, sizeof(p_mfr), "%s/acme.profile", dir);
+	snprintf(p_dev, sizeof(p_dev), "%s/acme-p3.profile", dir);
+	snprintf(p_plain, sizeof(p_plain), "%s/acme-plain.profile", dir);
+	snprintf(p_pick, sizeof(p_pick), "%s.profile", store);
+	snprintf(p_cap, sizeof(p_cap), "%s.cap", store);
+	put_file(p_mfr, "format = 1\nid = acme\nkind = manufacturer\nname = \"Acme\"\nsource = \"made up\"\n");
+	put_file(p_dev, "format = 1\nid = acme-p3\nkind = device\nextends = acme\nname = \"P3\"\nsource = \"made up\"\n"
+			"trust.terminal_capability = no\ncap.ngdect = part3\n");
+	put_file(p_plain, "format = 1\nid = acme-plain\nkind = device\nextends = acme\nname = \"Plain\"\nsource = \"made up\"\n");
+	s.audio.profile_dir = dir;
+	s.hs[0].path = store;
+	s.base.n_hs = 1;
+	fflush(stdout);
+	quiet = dup(1);
+	CHECK(freopen("/dev/null", "w", stdout) != NULL);
+
+	put_file(p_pick, "acme-p3\n");
+	profile_resolve(&s, 0);
+	CHECK_EQ(s.base.cap[0].known, 1);
+	CHECK_EQ(s.base.cap[0].part3, 1);
+	CHECK_EQ(s.base.cap[0].ng, 1);
+	/* it no longer does: nothing is known ... */
+	put_file(p_pick, "acme-plain\n");
+	profile_resolve(&s, 0);
+	CHECK_EQ(s.base.cap[0].known, 0);
+	CHECK_EQ(s.base.cap[0].part3, 0);
+	/* ... or what the handset last reported */
+	put_file(p_cap, "part3 0\nng 1\n");
+	put_file(p_pick, "acme-p3\n");
+	profile_resolve(&s, 0);
+	CHECK_EQ(s.base.cap[0].part3, 1);
+	put_file(p_pick, "acme-plain\n");
+	profile_resolve(&s, 0);
+	CHECK_EQ(s.base.cap[0].known, 1);
+	CHECK_EQ(s.base.cap[0].part3, 0);
+	CHECK_EQ(s.base.cap[0].ng, 1);
+	/* a profile that never set it leaves a report alone */
+	s.base.cap[0].part3 = 1;
+	profile_resolve(&s, 0);
+	CHECK_EQ(s.base.cap[0].part3, 1);
+
+	fflush(stdout);
+	dup2(quiet, 1);
+	close(quiet);
+	unlink(p_mfr);
+	unlink(p_dev);
+	unlink(p_plain);
+	unlink(p_pick);
+	unlink(p_cap);
+	rmdir(dir);
+}
+
 /* -g (the registering base) without -P is refused: there is no default registration PIN (API 155). */
 static void test_g_needs_a_pin(void)
 {
@@ -737,6 +809,7 @@ int main(int argc, char **argv)
 	test_g_needs_a_pin();
 	test_sock_perms();
 	test_probe_window();
+	test_profile_sets_the_capability();
 	for (i = 1; i < argc; i++, ran++)
 		run_trace(argv[i]);
 	if (argc < 2) {

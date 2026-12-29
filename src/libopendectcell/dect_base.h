@@ -1318,7 +1318,9 @@ void dect_base_lists_tick(struct dect_base *b, uint64_t now);
  * When the base ended the call, its {CC-RELEASE} is acknowledged before the
  * handset has sent the {CC-RELEASE-COM}: the link stays for that answer, at
  * most DECT_BASE_NLR_COM_MS. Without the wait a FRITZ!Fon C6 opened a new
- * link only to send it, and held that link.
+ * link only to send it, and held that link. When another connection takes
+ * the main link meanwhile (dect_base_conn_up(), dect_base_side_promote()),
+ * the old link is released at once.
  */
 #define DECT_BASE_NLR_COM_MS	1000u
 void dect_base_nlr_tick(struct dect_base *b, uint64_t now);
@@ -1482,11 +1484,20 @@ int dect_base_side_start(struct dect_base *b, uint8_t handle);
 /*
  * Swap side link k with the main link: the ring target answered our page
  * there while the main link carries another handset that is not in a call
- * nor enrolling. Both are C-plane state only, so the swap is a copy. 1
+ * nor enrolling. Both are C-plane state only, so the swap is a copy. The
+ * old main link is released if its release after a call was pending. 1
  * when promoted (the SETUP is then queued on the new main link).
  */
 int dect_base_side_promote(struct dect_base *b, unsigned k,
 			   const struct dect_link_ind *ind, uint64_t now);
+
+/*
+ * Answer a SUOTA version report (TS 102 527-4, 7.6.2.2) that rides in a
+ * FACILITY's <<IWU-TO-IWU>> element: an empty version means "no update".
+ * A handset that is never answered re-registers forever.
+ */
+void dect_base_suota_answer(struct dect_base *b, struct dect_link *l,
+			    const struct dect_link_ind *ind);
 
 /*
  * The chip's mails about connections (S6a). 0x0209 {link}: the chip has
