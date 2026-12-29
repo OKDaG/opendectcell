@@ -33,7 +33,6 @@ cable.
 | `opendectcell-…_<arch>.apk` | the DECT base: firmware loader, daemon, service | yes |
 | `luci-app-opendectcell-…_all.apk` | web pages: Network > DECT and Status > DECT ([luci-manual.md](luci-manual.md)) | recommended |
 | `opendectcell-baresip-…_<arch>.apk` | SIP: connects the handsets' lines to a SIP provider or telephone system | for phone calls outside the house |
-| `baresip-mod-mwi-…_<arch>.apk`, `baresip-mod-srtp-…_<arch>.apk` | two parts of OpenWrt's SIP program baresip that OpenWrt's own package server does not have at the moment; releases up to 0.3.7 do not include them | with `opendectcell-baresip`, if the release has them |
 
 `<arch>` is `arm_cortex-a7_neon-vfpv4` for the 7520/7530 and
 `mips_24kc` for the 7412. `SHA256SUMS` lists every file's checksum, and
@@ -70,7 +69,7 @@ repeated it. It replaces FRITZ!OS. The general description is on the
    download server, the 7412's `…-avm_fritz7412-initramfs-kernel.bin` of the OpenWrt version the release names.
 2. Switch the box on and, within the first seconds, start OpenWrt from memory:
    ```sh
-   python3 eva_ramboot.py 192.168.178.1 openwrt-25.12.6-lantiq-xrx200-avm_fritz7412-initramfs-kernel.bin
+   python3 eva_ramboot.py 192.168.178.1 openwrt-25.12.7-lantiq-xrx200-avm_fritz7412-initramfs-kernel.bin
    ```
 3. The box now answers on 192.168.1.1 (the PC needs an address there, such as 192.168.1.2/24). Log in with
    `ssh root@192.168.1.1` and run `fritz_tffs_nand -d /dev/mtd1 -n linux_fs_start`. It should print `0`. If it prints
@@ -103,7 +102,6 @@ fetches what openDECTcell builds on, such as baresip, from OpenWrt.
 2. Open System > Software and press *Update lists…*.
 3. Press *Upload Package…* and install the files one by one, in this order:
    the kernel module, `opendectcell`, `luci-app-opendectcell`, and for SIP
-   the two `baresip-mod-…` files (if the release has them), then
    `opendectcell-baresip`.
 
 ### On the command line
@@ -124,8 +122,11 @@ apk update
 apk add ./kmod-opendectcell-*.apk ./opendectcell-[0-9]*.apk ./luci-app-opendectcell-*.apk
 ```
 
+**Release 0.3.7** (the one before) was built by hand and is not signed with the project's key. If you need it, add
+`--allow-untrusted` to the `apk add` line after `sha256sum -c` has said OK.
+
 For SIP add `./opendectcell-baresip-*.apk` to the same line (or install it later the
-same way), and with it `./baresip-mod-*.apk` if the release has these files.
+same way).
 
 ## 3. The DECT chip firmware
 
@@ -264,9 +265,10 @@ The *Log* tab of Status > DECT shows what the base and the SIP side say.
 
 | What you see | What it means, and what to do |
 |---|---|
-| "UNTRUSTED signature" when uploading a package | The project's key is not added yet: step 2, point 1 |
+| "UNTRUSTED signature" when uploading a package | The project's key is not added yet: step 2, point 1. The packages of release 0.3.7 do not carry that key: install them with `apk add --allow-untrusted` (step 2, "On the command line") |
 | The kernel module does not load | The box runs a different OpenWrt version than the release was built for. Install the matching OpenWrt version, or build the packages yourself |
 | Log: "chip firmware missing" | Step 3 is not done, or the files are in another folder than `/etc/opendectcell/firmware/` |
+| The base does not start, and `/var/run/opendectcell/dect-fwload.log` says "cannot read the factory DECT block" | The block with the box's own DECT identity is not where the board profile expects it. On one user's 7530 it was at `0x3c000` instead of `0x3d000`: `uci set opendectcell.main.factory_offset='0x3c000'; uci commit opendectcell`, then start the service again. If that is not it either, please open an issue |
 | Log: "not a firmware build openDECTcell knows" | The image is from a FRITZ!OS version openDECTcell does not know. Use one listed in [firmware-sourcing.md](firmware-sourcing.md) |
 | The handset searches for its base after the box restarted | Handsets wait longer and longer between searches. Give it half a minute, or press a key on it |
 | The handset says the PIN is wrong | Enter the PIN shown in the web page right now (*New PIN* changes it). Some handsets first try 0000 by themselves |

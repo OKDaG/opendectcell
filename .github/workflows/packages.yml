@@ -30,7 +30,7 @@ permissions:
 
 env:
   # for the release notes; each job sets its own from the matrix
-  OPENWRT: 25.12.6
+  OPENWRT: 25.12.7
 
 jobs:
   build:
@@ -41,8 +41,8 @@ jobs:
         # only fits the kernel it was built for: a box on an older release
         # takes the userspace packages over apk and the module with the image.
         include:
-          - { target: ipq40xx/generic, openwrt: "25.12.6" }
-          - { target: lantiq/xrx200, openwrt: "25.12.6" }
+          - { target: ipq40xx/generic, openwrt: "25.12.7" }
+          - { target: lantiq/xrx200, openwrt: "25.12.7" }
     runs-on: ubuntu-24.04
     env:
       OPENWRT: ${{ matrix.openwrt }}
@@ -87,8 +87,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: ipq40xx/generic, openwrt: "25.12.6" }
-          - { target: lantiq/xrx200, openwrt: "25.12.6" }
+          - { target: ipq40xx/generic, openwrt: "25.12.7" }
+          - { target: lantiq/xrx200, openwrt: "25.12.7" }
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
