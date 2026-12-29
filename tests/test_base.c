@@ -523,7 +523,7 @@ static void test_vendor_module_follows_the_profile(void)
 	n_sent = 0;
 }
 
-/* News go out once the handset is through its location registration, not in a call, and not past a full queue. */
+/* News go out once the handset is through its location registration, not in a call, and not while something else waits. */
 static void test_vendor_module_waits_its_turn(void)
 {
 	struct dect_base b;
@@ -548,16 +548,46 @@ static void test_vendor_module_waits_its_turn(void)
 	dect_base_vendor_tick(&b, 400);
 	CHECK_EQ(next_tx(l), 0xaau);
 	l->cc.state = DECT_CC_ST_NULL;
-	for (k = s->polls; l->ciss_n < DECT_LINK_CISS_MAX;)
-		CHECK_EQ(dect_link_send_ciss(l, vendor_ask, sizeof(vendor_ask)), 0);
+	k = s->polls;
+	CHECK_EQ(dect_link_send_ciss(l, vendor_ask, sizeof(vendor_ask)), 0);
 	dect_base_vendor_tick(&b, 500);
-	CHECK_EQ(s->polls, k);			/* no room: not even asked, so nothing is lost */
+	CHECK_EQ(s->polls, k);			/* not even asked, so nothing is lost */
 	l->ciss_n = 0;
 	dect_base_vendor_tick(&b, 600);
 	CHECK_EQ(s->answers_only, 0u);
 	CHECK_EQ(next_tx(l), 0xbbu);
 	dect_base_vendor_tick(&b, 700);
 	CHECK_EQ(next_tx(l), 0u);		/* said once */
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/*
+ * The link's queue stays free for the base: while LAPC waits for an acknowledgement, a module that always has something to
+ * say gets one message in, not all the places, and the notice of a missed call still finds one.
+ */
+static void test_vendor_module_leaves_room(void)
+{
+	static struct dect_calls lists;
+	struct dect_base b;
+	struct dect_link *l = &b.main_link.link;
+	struct fake_state *s = vendor_fake(&b, 0);
+	unsigned k;
+
+	vendor_base(&b, 1);
+	dect_calls_init(&lists);
+	b.call_lists = &lists;
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	b.cap[0].known = b.cap[0].part3 = 1;
+	l->lapc.outstanding = 1;
+	for (k = 0; k < 6u; k++) {
+		s->answer = 1;
+		dect_base_vendor_tick(&b, 100u * (k + 1u));
+	}
+	CHECK_EQ(l->ciss_n, 1u);
+	dect_base_missed_due(&b, 0, 1, 1);
+	CHECK_EQ(l->ciss_n, 2u);
+	CHECK_EQ(b.note[0].mc_due, 0u);
 	log_all[0] = logged[0] = '\0';
 	n_sent = 0;
 }
@@ -682,6 +712,7 @@ int main(void)
 
 	test_vendor_module_follows_the_profile();
 	test_vendor_module_waits_its_turn();
+	test_vendor_module_leaves_room();
 	test_vendor_module_pages_once();
 	test_vendor_module_keeps_the_link();
 	test_vendor_module_on_a_side_link();

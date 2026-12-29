@@ -392,7 +392,7 @@ How it is done. These details follow from the rules we have; they can be discuss
 |---|---|---|
 | `located` | after each location registration, before the date and time | |
 | `rx` | for each NWK message on a link that has adopted the handset, after the standard's own handling | logs the word it returns |
-| `poll` | after `located` and `rx`, and once per tick while there is a link | queues the one message it returns; not asked while the queue is full. In a call and during the location registration it may only answer |
+| `poll` | after `located` and `rx`, and once per tick while there is a link | queues the one message it returns; asked only while nothing else waits in the link's queue, so that the base's own notices always find room. In a call and during the location registration it may only answer |
 | `busy` | without a link, once per tick; and before the base releases a link it paged up | pages the handset, once per location registration; keeps the link up to `DECT_BASE_TIME_SENT_MS` |
 | `link_down` | once, after the link went | |
 

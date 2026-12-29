@@ -51,7 +51,8 @@ struct dect_vendor_ops {
 	 * The next NWK message for the handset, 0: none now. answers_only: the
 	 * link is in a call, or the handset is not through its location
 	 * registration, so nothing but answers to what it sent. *what is a word
-	 * for the log. Asked once per tick, so one message at a time.
+	 * for the log. Asked once per tick, and only while nothing else waits
+	 * on the link: one message at a time.
 	 */
 	size_t (*poll)(void *state, uint64_t now, int answers_only,
 		       uint8_t *out, size_t cap, const char **what);

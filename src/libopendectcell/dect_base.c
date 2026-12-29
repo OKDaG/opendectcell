@@ -3514,7 +3514,8 @@ static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
 	const char *what = "a message";
 	size_t n;
 
-	if (!ops || !ops->poll || l->ciss_n >= DECT_LINK_CISS_MAX)
+	/* one of its messages at a time: the other places are for the base's own notices */
+	if (!ops || !ops->poll || l->ciss_n)
 		return;
 	/* a handset that locates has said what it can do, and is not through yet */
 	n = ops->poll(vendor_state(b, i), now, dect_cc_busy(&l->cc) ||
