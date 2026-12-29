@@ -383,3 +383,20 @@ How it is done. These details follow from the rules we have; they can be discuss
 | Public structs | a change needs an API version ([api-versions.md](api-versions.md)), because the controller has its own copy |
 | Facts | through the clean-room record, cited as `[CR ...]`, never from byte sequences posted in an issue. The firmware of the **base** is covered by AGENTS.md §2. The firmware of the **FRITZ!Fon handsets** may be a source too, on the same terms (maintainer, 2026-12-29; AGENTS.md §2, rule 10). That does not extend to other vendors' handset firmware |
 | Size | small pull requests, each with an issue: the interface, name and clock, phonebook and dialling, call list and inbox, the door call last |
+
+### The interface as built (API 163)
+
+[`vendor/dect_vendor.h`](../src/libopendectcell/vendor/dect_vendor.h) has `struct dect_vendor_ops`, five functions, each optional. `dect_base.c` calls them:
+
+| Function | When | What the base does with it |
+|---|---|---|
+| `located` | after each location registration, before the date and time | |
+| `rx` | for each NWK message on a link that has adopted the handset, after the standard's own handling | logs the word it returns |
+| `poll` | after `located` and `rx`, and once per tick while there is a link | queues the one message it returns; not asked while the queue is full. In a call and during the location registration it may only answer |
+| `busy` | without a link, once per tick; and before the base releases a link it paged up | pages the handset, once per location registration; keeps the link up to `DECT_BASE_TIME_SENT_MS` |
+| `link_down` | once, after the link went | |
+
+- **State:** 128 octets per handset in `struct dect_base`, which only the module interprets. The layout does not depend on `VENDOR`.
+- **Differences from §3, step C:** no `emc` and no context argument, since no module needs them yet.
+- **To add a vendor:** `vendor_<name>.c`, its number in `dect_vendor.h`, its case in `dect_vendor.c`, its word in the key table of `dect_profile.c`, and `VENDOR_ALL` and `VENDOR_DEF` in the Makefile.
+- **Trust:** a handset names itself with its IPUI, which is sent in clear, so what `rx` gets is not proof of who sent it.

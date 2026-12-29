@@ -82,6 +82,7 @@ static void record_wipe(struct dect_base *b, unsigned i)
 	b->line2[i] = 0;
 	memset(b->line_name[i], 0, sizeof(b->line_name[i]));
 	memset(&b->cap[i], 0, sizeof(b->cap[i]));
+	memset(&b->vendor[i], 0, sizeof(b->vendor[i]));
 	dect_profile_defaults(&b->prof[i]);
 }
 
@@ -3483,6 +3484,111 @@ void dect_base_missed_changed_tick(struct dect_base *b)
 }
 
 /*
+ * Record i's vendor module (docs/vendor-specific-support.md §3, step C, and
+ * §8): NULL without one in its profile, or in this build.
+ */
+static const struct dect_vendor_ops *vendor_of(const struct dect_base *b, int i)
+{
+	return i >= 0 && (unsigned)i < b->n_hs && b->loaded[i]
+	       ? dect_vendor_ops_get(b->prof[i].vendor_module) : NULL;
+}
+
+static void *vendor_state(struct dect_base *b, int i)
+{
+	return dect_vendor_state(&b->vendor[i], b->prof[i].vendor_module);
+}
+
+static int vendor_busy(struct dect_base *b, int i)
+{
+	const struct dect_vendor_ops *ops = vendor_of(b, i);
+
+	return ops && ops->busy && ops->busy(vendor_state(b, i));
+}
+
+/* The next message of the module of the handset that link l has adopted. */
+static void vendor_send(struct dect_base *b, struct dect_link *l, uint64_t now)
+{
+	int i = l->mm.adopted;
+	const struct dect_vendor_ops *ops = vendor_of(b, i);
+	uint8_t msg[DECT_LAPC_MSG_MAX];
+	const char *what = "a message";
+	size_t n;
+
+	if (!ops || !ops->poll || l->ciss_n >= DECT_LINK_CISS_MAX)
+		return;
+	/* a handset that locates has said what it can do, and is not through yet */
+	n = ops->poll(vendor_state(b, i), now, dect_cc_busy(&l->cc) ||
+		      (l->mm.peer_cap.present && !l->mm.stats.located),
+		      msg, sizeof(msg), &what);
+	if (!n || dect_link_send_ciss(l, msg, n))
+		return;
+	dect_base_log(b, "vendor: DECT %u: %s: %s sent",
+		      dect_base_slot(b, (unsigned)i), ops->name, what);
+	dect_link_drain(l, now);
+}
+
+/* A segment came in on link l: a whole NWK message goes to the module too. */
+static void vendor_rx(struct dect_base *b, struct dect_link *l,
+		      const struct dect_link_ind *ind, uint64_t now)
+{
+	int i = l->mm.adopted;
+	const struct dect_vendor_ops *ops = vendor_of(b, i);
+	const char *what;
+
+	if (!ops || !ops->rx || !ind->nwk_len)
+		return;
+	what = ops->rx(vendor_state(b, i), ind->nwk, ind->nwk_len);
+	if (!what)
+		return;
+	dect_base_log(b, "vendor: DECT %u: %s: %s",
+		      dect_base_slot(b, (unsigned)i), ops->name, what);
+	vendor_send(b, l, now);
+}
+
+/* The handset on link l registered its location. */
+static void vendor_located(struct dect_base *b, struct dect_link *l,
+			   uint64_t now)
+{
+	int i = l->mm.adopted;
+	const struct dect_vendor_ops *ops = vendor_of(b, i);
+
+	if (!ops)
+		return;
+	if (ops->located)
+		ops->located(vendor_state(b, i));
+	b->vendor[i].paged = 0;
+	vendor_send(b, l, now);
+}
+
+void dect_base_vendor_tick(struct dect_base *b, uint64_t now)
+{
+	unsigned i;
+
+	for (i = 0; i < b->n_hs; i++) {
+		const struct dect_vendor_ops *ops = vendor_of(b, (int)i);
+		struct dect_vendor_hs *v = &b->vendor[i];
+		struct dect_link *l;
+
+		if (!ops)
+			continue;
+		(void)vendor_state(b, (int)i);	/* another module's is emptied */
+		l = dect_base_link_known(b, (int)i);
+		if (l) {
+			v->linked = 1;
+			vendor_send(b, l, now);
+			continue;
+		}
+		if (v->linked && ops->link_down)
+			ops->link_down(v->state);
+		v->linked = 0;
+		if (!v->paged && vendor_busy(b, (int)i)) {
+			v->paged = 1;
+			b->page_want |= 1u << i;	/* the paging round */
+		}
+	}
+}
+
+/*
  * The Internal Names List changed -- a name saved, a handset added: tell
  * every handset that is up (§7.4.10.2.2: "at least ... that other PP", and
  * to all on an addition), no line, the number of entries.
@@ -3819,6 +3925,7 @@ void dect_base_time_tick(struct dect_base *b, uint64_t now)
 			b->page_want &= ~(1u << i);
 			(void)dect_base_mwi_send(b, l, (unsigned)i);
 			(void)dect_base_missed_send(b, l, (unsigned)i);
+			vendor_send(b, l, now);
 			if (tu->with_time && base_clock(b, &dt, &off_s) &&
 			    dect_link_send_time(l, &dt) == 0) {
 				dect_base_log(b, "time: DECT %u: sent the date "
@@ -3879,6 +3986,9 @@ void dect_base_time_tick(struct dect_base *b, uint64_t now)
 	}
 	if ((l->ciss_n || l->lapc.outstanding || l->lapc.txmsg_len) &&
 	    now - tu->sent_at < DECT_BASE_TIME_SENT_MS)
+		return;
+	/* a vendor module has more to say, or waits for an answer */
+	if (vendor_busy(b, i) && now - tu->sent_at < DECT_BASE_TIME_SENT_MS)
 		return;
 	if (!dect_cc_busy(&l->cc)) {
 		chip_mail(b, 0x0202u, &l->handle, 1);	/* [CR A-0127] */
@@ -5778,7 +5888,15 @@ static void main_mail(struct dect_base *b, const struct dect_mail *m,
 	 */
 	if (dect_base_main_registered(b) && b->ops && b->ops->registered)
 		b->ops->registered(b->ctx, now);
+	/*
+	 * Before the date and time: a FRITZ!Fon C6 releases the link right
+	 * after them if nothing else is under way (observed on hardware,
+	 * 2026-12-24, FRITZ!Box 7490).
+	 */
+	if (ml->link.mm.stats.located != ml->time_sent_for)
+		vendor_located(b, &ml->link, now);
 	dect_base_main_located(b);
+	vendor_rx(b, &ml->link, &ind, now);
 	dect_base_main_enrolment(b);
 	if (b->ops && b->ops->call_up)
 		b->ops->call_up(b->ctx, now);
@@ -5823,7 +5941,9 @@ static void side_mail(struct dect_base *b, unsigned k,
 		sl->located_seen = sl->link.mm.stats.located;
 		dect_base_mwi_locate(b, &sl->link);
 		dect_base_missed_locate(b, &sl->link);
+		vendor_located(b, &sl->link, now);
 	}
+	vendor_rx(b, &sl->link, &ind, now);
 	if (sl->link.cc.stats.rejected_identity != sl->rejected_seen) {
 		sl->rejected_seen = sl->link.cc.stats.rejected_identity;
 		dect_base_log(b, "side: turned away a call from a handset we are "
@@ -5980,6 +6100,7 @@ void dect_base_tick(struct dect_base *b, uint64_t now, int radio_on)
 	dect_base_nlr_tick(b, now);
 	dect_base_connect_tick(b, now);
 	dect_base_missed_changed_tick(b);
+	dect_base_vendor_tick(b, now);
 	for (k = 0; k < DECT_BASE_SIDES; k++)
 		if (b->side[k].active)
 			side_call(b, k, now);

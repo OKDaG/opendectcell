@@ -345,11 +345,346 @@ static void test_suota_answer_on_a_side_link(void)
 	n_sent = 0;
 }
 
+/*
+ * A vendor module in AVM's place (the Makefile leaves vendor_avm.c out here): it takes a {FACILITY} with an
+ * <<ESCAPE-TO-PROPRIETARY>> of one octet. 01 it answers with 03 aa; 02 acknowledges the one message it has to say after
+ * each location registration, 03 bb.
+ */
+struct fake_state {
+	uint8_t due, sent, answer;
+	uint8_t located, down, rx, polls, answers_only;
+};
+
+static void fake_located(void *state)
+{
+	struct fake_state *s = state;
+
+	s->located++;
+	s->due = 1;
+	s->sent = 0;
+}
+
+static const char *fake_rx(void *state, const uint8_t *msg, size_t len)
+{
+	struct fake_state *s = state;
+
+	s->rx++;
+	if (len != 5 || msg[2] != 0x7b)
+		return NULL;
+	if (msg[4] == 0x01)
+		s->answer = 1;
+	else if (msg[4] == 0x02)
+		s->due = s->sent = 0;
+	else
+		return NULL;
+	return "a test";
+}
+
+static size_t fake_poll(void *state, uint64_t now, int answers_only, uint8_t *out, size_t cap, const char **what)
+{
+	struct fake_state *s = state;
+
+	(void)now;
+	s->polls++;
+	s->answers_only = answers_only != 0;
+	CHECK(cap >= 2u);
+	out[0] = 0x03;
+	if (s->answer) {
+		s->answer = 0;
+		out[1] = 0xaa;
+		*what = "the answer";
+		return 2;
+	}
+	if (answers_only || !s->due || s->sent)
+		return 0;
+	s->sent = 1;
+	out[1] = 0xbb;
+	*what = "the news";
+	return 2;
+}
+
+static int fake_busy(const void *state)
+{
+	const struct fake_state *s = state;
+
+	return s->due || s->answer;
+}
+
+static void fake_link_down(void *state)
+{
+	struct fake_state *s = state;
+
+	s->down++;
+	s->sent = 0;
+}
+
+const struct dect_vendor_ops dect_vendor_avm = {
+	.name = "test", .located = fake_located, .rx = fake_rx, .poll = fake_poll, .busy = fake_busy, .link_down = fake_link_down,
+};
+
+/* The NWK messages handed to LAPC on a link since next_tx() was last called: how many, and the last one's second octet. */
+static unsigned tx_count, tx_octet;
+
+static void tx_keep(void *ctx, const uint8_t *msg, size_t len)
+{
+	(void)ctx;
+	tx_count++;
+	tx_octet = len > 1u ? msg[1] : 0u;
+}
+
+/* That octet if it was one message, 0 for none; the handset acknowledges it. */
+static unsigned next_tx(struct dect_link *l)
+{
+	unsigned o = tx_count ? tx_octet : 0u;
+
+	CHECK(tx_count <= 1u);
+	tx_count = 0;
+	l->lapc.outstanding = 0;
+	l->lapc.txmsg_len = 0;
+	return o;
+}
+
+static const uint8_t vendor_a[] = { 0x80, 0xa8, 0x03, 0x11, 0x22, 0x33, 0x44 };
+static const uint8_t vendor_c[] = { 0x80, 0xa8, 0x03, 0x55, 0x66, 0x77, 0x88 };
+static const uint8_t vendor_ask[] = { 0x64, 0x62, 0x7b, 0x01, 0x01 }, vendor_ack[] = { 0x64, 0x62, 0x7b, 0x01, 0x02 };
+
+/* Two handsets, the first with a module; the main link is up on handle 1. */
+static void vendor_base(struct dect_base *b, int module)
+{
+	dect_base_init(b);
+	b->ops = &ops;
+	b->n_hs = 2;
+	b->loaded[0] = b->loaded[1] = 1;
+	b->hs[0].slot = 1;
+	b->hs[1].slot = 2;
+	memcpy(b->hs[0].port_id, vendor_a, sizeof(vendor_a));
+	b->hs[0].port_id_len = sizeof(vendor_a);
+	memcpy(b->hs[1].port_id, vendor_c, sizeof(vendor_c));
+	b->hs[1].port_id_len = sizeof(vendor_c);
+	dect_base_load(b, 0);
+	b->prof[0].vendor_module = (uint8_t)module;
+	dect_base_conn_up(b, 1, 0);
+	dect_link_set_tx_log(&b->main_link.link, tx_keep, NULL);
+	tx_count = 0;
+}
+
+static struct fake_state *vendor_fake(struct dect_base *b, unsigned i)
+{
+	return (struct fake_state *)(void *)b->vendor[i].state;
+}
+
+/* Only the handset whose profile names the module has one, and only on a link that knows it. */
+static void test_vendor_module_follows_the_profile(void)
+{
+	static const struct dect_vendor_hs none;
+	struct dect_base b;
+	struct dect_link *l = &b.main_link.link;
+	int module;
+
+	for (module = 0; module < 2; module++) {
+		vendor_base(&b, module);
+		log_all[0] = '\0';
+		/* a link that has named nobody is nobody's */
+		hs_sends(&b, 1, vendor_ask, sizeof(vendor_ask));
+		dect_base_vendor_tick(&b, 100);
+		CHECK_EQ(next_tx(l), 0u);
+		CHECK_EQ(vendor_fake(&b, 0)->rx, 0u);
+
+		/* the first handset: heard and answered with the module, else nothing of the kind */
+		CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+		hs_sends(&b, 1, vendor_ask, sizeof(vendor_ask));
+		CHECK_EQ(next_tx(l), module ? 0xaau : 0u);
+		CHECK_EQ(vendor_fake(&b, 0)->rx, (unsigned)module);
+		CHECK_EQ(strstr(log_all, "vendor: DECT 1: test: a test\n") != NULL, module);
+		CHECK_EQ(strstr(log_all, "vendor: DECT 1: test: the answer sent\n") != NULL, module);
+		dect_base_vendor_tick(&b, 200);
+		CHECK_EQ(next_tx(l), 0u);
+		if (!module)
+			CHECK(strstr(log_all, "vendor") == NULL);
+	}
+
+	/* the second handset has none, in the same build */
+	vendor_base(&b, 1);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_c, sizeof(vendor_c)), 1);
+	hs_sends(&b, 1, vendor_ask, sizeof(vendor_ask));
+	dect_base_vendor_tick(&b, 100);
+	CHECK_EQ(next_tx(l), 0u);
+	CHECK(memcmp(&b.vendor[1], &none, sizeof(none)) == 0);
+	CHECK_EQ(vendor_fake(&b, 0)->rx | vendor_fake(&b, 0)->polls, 0);
+
+	/* nor has a record without a handset */
+	vendor_base(&b, 1);
+	b.loaded[0] = 0;
+	b.vendor[0].linked = 1;
+	dect_base_vendor_tick(&b, 100);
+	CHECK_EQ(b.vendor[0].linked, 1u);
+	CHECK_EQ(b.page_want, 0u);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/* News go out once the handset is through its location registration, not in a call, and not past a full queue. */
+static void test_vendor_module_waits_its_turn(void)
+{
+	struct dect_base b;
+	struct dect_link *l = &b.main_link.link;
+	struct fake_state *s = vendor_fake(&b, 0);
+	unsigned k;
+
+	vendor_base(&b, 1);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	dect_base_vendor_tick(&b, 100);
+	s->due = 1;
+	l->mm.peer_cap.present = 1;		/* it locates, and is not through */
+	dect_base_vendor_tick(&b, 200);
+	CHECK_EQ(s->answers_only, 1u);
+	CHECK_EQ(next_tx(l), 0u);
+	l->mm.stats.located = 1;
+	l->cc.state = DECT_CC_ST_ACTIVE;	/* a call */
+	dect_base_vendor_tick(&b, 300);
+	CHECK_EQ(s->answers_only, 1u);
+	CHECK_EQ(next_tx(l), 0u);
+	s->answer = 1;				/* an answer goes out in a call too */
+	dect_base_vendor_tick(&b, 400);
+	CHECK_EQ(next_tx(l), 0xaau);
+	l->cc.state = DECT_CC_ST_NULL;
+	for (k = s->polls; l->ciss_n < DECT_LINK_CISS_MAX;)
+		CHECK_EQ(dect_link_send_ciss(l, vendor_ask, sizeof(vendor_ask)), 0);
+	dect_base_vendor_tick(&b, 500);
+	CHECK_EQ(s->polls, k);			/* no room: not even asked, so nothing is lost */
+	l->ciss_n = 0;
+	dect_base_vendor_tick(&b, 600);
+	CHECK_EQ(s->answers_only, 0u);
+	CHECK_EQ(next_tx(l), 0xbbu);
+	dect_base_vendor_tick(&b, 700);
+	CHECK_EQ(next_tx(l), 0u);		/* said once */
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/* The link goes before the acknowledgement: one page for what is left, until the next location registration. */
+static void test_vendor_module_pages_once(void)
+{
+	struct dect_base b;
+	struct dect_link *l = &b.main_link.link;
+	struct fake_state *s = vendor_fake(&b, 0);
+
+	vendor_base(&b, 1);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	dect_base_vendor_tick(&b, 100);
+	s->due = 1;
+	dect_base_vendor_tick(&b, 200);
+	CHECK_EQ(next_tx(l), 0xbbu);
+	CHECK_EQ(b.page_want, 0u);		/* it has a link */
+	dect_base_conn_down(&b, 1, 0);
+	dect_base_vendor_tick(&b, 300);
+	CHECK_EQ(s->down, 1u);
+	CHECK_EQ(b.page_want, 1u);		/* and only this handset */
+	b.page_want = 0;
+	dect_base_vendor_tick(&b, 400);
+	CHECK_EQ(s->down, 1u);
+	CHECK_EQ(b.page_want, 0u);
+
+	/* it answers, hears it again, and the link goes again: no second page */
+	dect_base_conn_up(&b, 1, 500);
+	dect_link_set_tx_log(l, tx_keep, NULL);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	dect_base_vendor_tick(&b, 500);
+	CHECK_EQ(next_tx(l), 0xbbu);
+	dect_base_conn_down(&b, 1, 0);
+	dect_base_vendor_tick(&b, 600);
+	CHECK_EQ(s->down, 2u);
+	CHECK_EQ(b.page_want, 0u);
+
+	/* it locates: told at once, and there may be a page again */
+	dect_base_conn_up(&b, 1, 700);
+	dect_link_set_tx_log(l, tx_keep, NULL);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	l->mm.stats.located++;
+	hs_sends(&b, 1, vendor_ask, 1);
+	CHECK_EQ(s->located, 1u);
+	CHECK_EQ(b.vendor[0].paged, 0u);
+	CHECK_EQ(next_tx(l), 0xbbu);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/* The round that paged a handset up keeps its link while the module is busy, but not for ever. */
+static void test_vendor_module_keeps_the_link(void)
+{
+	struct dect_base b;
+	struct dect_link *l = &b.main_link.link;
+	struct fake_state *s = vendor_fake(&b, 0);
+	int acked;
+
+	for (acked = 0; acked < 2; acked++) {
+		vendor_base(&b, 1);
+		CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+		dect_base_vendor_tick(&b, 1000);
+		s->due = 1;
+		b.page_want = 1;
+		b.tu.in_round = 1;
+		b.tu.st = DECT_BASE_TIME_PAGING;	/* it was paged, and this is its link */
+		b.tu.answered = 1;
+		dect_base_time_tick(&b, 1000);
+		CHECK_EQ(next_tx(l), 0xbbu);
+		CHECK_EQ(b.tu.st, DECT_BASE_TIME_SENT);
+		n_sent = 0;
+		dect_base_time_tick(&b, 1100);
+		CHECK_EQ(n_sent, 0u);
+		if (acked)
+			hs_sends(&b, 1, vendor_ack, sizeof(vendor_ack));
+		n_sent = 0;
+		CHECK_EQ(l->ciss_n || l->lapc.outstanding || l->lapc.txmsg_len, 0);	/* only the module holds it */
+		dect_base_time_tick(&b, acked ? 1200 : 1000 + DECT_BASE_TIME_SENT_MS);
+		CHECK_EQ(n_sent, 1u);
+		CHECK_EQ(sent_prim, 0x0202u);
+		tx_count = 0;
+	}
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/* A side link serves its handset's module as the main link does; a record that goes takes the state along. */
+static void test_vendor_module_on_a_side_link(void)
+{
+	struct dect_base b;
+	struct dect_link *l = &b.side[0].link;
+
+	vendor_base(&b, 1);
+	b.main_link.link.cc.state = DECT_CC_ST_ACTIVE;	/* busy, so handle 2 gets a side link */
+	dect_base_conn_up(&b, 2, 0);
+	CHECK(b.side[0].active);
+	dect_link_set_tx_log(l, tx_keep, NULL);
+	CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+	hs_sends(&b, 2, vendor_ask, sizeof(vendor_ask));
+	CHECK_EQ(next_tx(l), 0xaau);
+	l->mm.stats.located++;
+	hs_sends(&b, 2, vendor_ask, 1);
+	CHECK_EQ(vendor_fake(&b, 0)->located, 1u);
+	tx_count = 0;
+
+	vendor_base(&b, 1);
+	vendor_fake(&b, 0)->due = 1;
+	b.vendor[0].module = 1;
+	b.cur = 1;
+	b.main_link.active = 0;
+	CHECK_EQ(dect_base_record_drop(&b, 0), 0);
+	CHECK_EQ(vendor_fake(&b, 0)->due | b.vendor[0].module, 0);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
 int main(void)
 {
 	struct dect_base b;
 	char nm_buf[64];
 
+	test_vendor_module_follows_the_profile();
+	test_vendor_module_waits_its_turn();
+	test_vendor_module_pages_once();
+	test_vendor_module_keeps_the_link();
+	test_vendor_module_on_a_side_link();
 	test_an_unproved_handset_is_not_seen();
 	test_verbose_logs_a_side_link();
 	test_progress_in_band_follows_the_profile();
