@@ -91,7 +91,7 @@ UART is the USIF.
 | Part | Xilinx Spartan-3E XC3S100E (VQ100) | A-0003 §4.2 |
 | Configuration | slave serial: PROG_B GPIO 15 (low clears), CCLK 28, DIN 20, DONE 19 (input); most significant bit first; PROG_B low 500 µs, DONE must be low; PROG_B high, 200 µs; per bit CCLK low, DIN, CCLK high; DONE high within about 1 s. No INIT_B | A-0003 §3, A-0004 §8 |
 | Clock | 12 MHz from the SoC on GPIO 7, switched on just before configuration. Mainline Linux: GPIO 7 is the CGU's `clkout1` (function `cgu`), 12 MHz one of its rates | A-0003 §3.4; mainline `pinctrl-xway.c`, `sysctrl.c` |
-| Order | PROG_B low; DECT upload; 2 s; clock on; configure; FSC/DCL checked (≥ 1200 Hz / ≥ 180 kHz) | A-0003 §2.2 |
+| Order | PROG_B pulsed low (500 µs) and released; DECT upload; 2 s; clock on; configure; FSC/DCL checked (at least 1,200 and 180,000 level changes in a window of about 100 ms, *derived* 6 kHz and 900 kHz) | A-0003 §2.2, A-0006 §4.2, WASP/A-0001 §4.2 |
 | Bitstreams | `bitfile_pots.bit` (`173638dd…b7403e1`) and `bitfile_isdn.bit` (`e17d79e4…171b90ef`), 72,761 bytes each, by line type; no suffix for hardware revision 185 without a third field | A-0003 §4 |
 | GPIO 8 | read only for the ISDN/POTS auto-detection; not needed for DECT | A-0004 §8 |
 
@@ -102,7 +102,7 @@ change once in 400,000 reads; static levels 0 low, 40 high, 41 low (the 7362 SL'
 all high).
 
 With the FPGA configured (2026-12-14, same box, `opendectcell.ko` loader, the pad of GPIO 7 set to
-push-pull as the vendor does [CR 7490/A-0006 §2]): GPIO 40 (DCL) toggles at about 50 % duty and GPIO 0
+push-pull, which is what mainline's `pinctrl-xway` makes of the OD bit the vendor sets [CR 7490/A-0006 §2]): GPIO 40 (DCL) toggles at about 50 % duty and GPIO 0
 (FSC) with short high pulses (0.4 %), with no FPGA register access and the VR9 TDM uninitialised. Both
 keep running with the DECT chip held in reset, so the FPGA is the clock master. The same run with the
 pad left as open-drain gave DONE high but no clock. Frequencies are *not* measured: the software sampler
