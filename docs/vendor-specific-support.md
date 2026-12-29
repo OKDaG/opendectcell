@@ -56,9 +56,11 @@ the discovery run can answer from one trace):
 ## 2. Principles (unchanged from the clean-room rules)
 
 1. **Observe the handset we own, on the air.** Facts come from our own trace
-   of a handset we bought. Nothing from a vendor's firmware, disassembly or
-   proprietary documentation enters the repository. Public sources (the
-   standards, Eventphone's list, the handset's user manual) are cited as such.
+   of a handset we bought. No vendor firmware, code from it or proprietary
+   documentation enters the repository. Public sources (the standards,
+   Eventphone's list, the handset's user manual) are cited as such. Where
+   AGENTS.md §2 (rules 7, 9 and 10) allows a firmware as a source, the facts
+   from it come in through the clean-room record only, cited as `[CR ...]`.
 2. **The standard stays the default.** A vendor behaviour is only ever applied
    to the handset that needs it, chosen by its profile (the user picks the
    model when registering).
@@ -379,5 +381,5 @@ How it is done. These details follow from the rules we have; they can be discuss
 | Run time | only a handset whose profile says `vendor.module = ...` is served. Nothing changes for any other handset, also in a build that has the module |
 | Code outside the module | small general hooks that do nothing without a module. What a **standard** defines and the module needs (a service call, a codec change during a call) is ordinary library code: its own pull request, with the clause it follows and its own tests |
 | Public structs | a change needs an API version ([api-versions.md](api-versions.md)), because the controller has its own copy |
-| Facts | through the clean-room record, cited as `[CR ...]`, never from byte sequences posted in an issue. The firmware of the **base** is covered by AGENTS.md §2. Whether the firmware of the **handset itself** may be a source is not decided; until then nothing that rests on it is merged |
+| Facts | through the clean-room record, cited as `[CR ...]`, never from byte sequences posted in an issue. The firmware of the **base** is covered by AGENTS.md §2. The firmware of the **FRITZ!Fon handsets** may be a source too, on the same terms (maintainer, 2026-12-29; AGENTS.md §2, rule 10). That does not extend to other vendors' handset firmware |
 | Size | small pull requests, each with an issue: the interface, name and clock, phonebook and dialling, call list and inbox, the door call last |
