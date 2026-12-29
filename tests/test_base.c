@@ -364,6 +364,153 @@ static void test_the_idle_main_link_becomes_a_side_link(void)
 	n_sent = 0;
 }
 
+/* A main link on handle 2 whose call the base has just ended: the release waits for the {CC-RELEASE-COM}. */
+static void ended_call(struct dect_base *b)
+{
+	dect_base_init(b);
+	b->ops = &ops;
+	b->cfg.nlr = 1;
+	dect_base_conn_up(b, 2, 0);
+	b->main_link.link.cc.state = DECT_CC_ST_ACTIVE;
+	dect_base_nlr_tick(b, 1000);
+	CHECK_EQ(dect_cc_release(&b->main_link.link.cc), 0);
+	dect_base_nlr_tick(b, 1010);
+	CHECK_EQ(b->main_link.nlr_armed, 1);
+	n_sent = 0;
+}
+
+/*
+ * Another handset connects while the link of an ended call still waits for its release: the old link is released, at once,
+ * and never the new one (review of #32).
+ */
+static void test_a_pending_release_stays_with_its_link(void)
+{
+	struct dect_base b;
+	int ticked;
+
+	for (ticked = 0; ticked < 2; ticked++) {
+		ended_call(&b);
+		if (!ticked) {			/* the call ended since the last tick */
+			b.main_link.nlr_armed = 0;
+			b.main_link.cc_was_busy = 1;
+		}
+		dect_base_conn_up(&b, 1, 1020);
+		CHECK_EQ(n_sent, 1u);
+		CHECK_EQ(sent[0].prim, 0x0202);
+		CHECK_EQ(sent[0].param[0], 2);
+		CHECK_EQ(b.side[0].active, 0);
+		CHECK_EQ(b.main_link.handle, 1);
+		dect_base_nlr_tick(&b, 1030);
+		dect_base_nlr_tick(&b, 1030 + 2 * DECT_BASE_NLR_COM_MS);
+		CHECK_EQ(n_sent, 1u);		/* the new link stays up */
+	}
+
+	/* a profile that keeps the link after a call: a side link, although it adopted no one */
+	ended_call(&b);
+	b.n_hs = 2;
+	b.cur = 1;
+	b.prof[0].lce_release_after_call = 1;
+	b.prof[1].lce_release_after_call = 0;
+	CHECK_EQ(b.main_link.link.mm.adopted, -1);
+	dect_base_conn_up(&b, 1, 1020);
+	CHECK_EQ(n_sent, 0u);
+	CHECK_EQ(b.side[0].active, 1);
+	CHECK_EQ(b.side[0].handle, 2);
+	dect_base_nlr_tick(&b, 1030 + DECT_BASE_NLR_COM_MS);
+	CHECK_EQ(n_sent, 0u);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/* The waiting link goes down by itself and a new one comes up before the next tick: that one is not released. */
+static void test_a_pending_release_ends_with_its_link(void)
+{
+	struct dect_base b;
+
+	ended_call(&b);
+	dect_base_conn_down(&b, 2, 1);
+	dect_base_conn_up(&b, 1, 1020);
+	dect_base_nlr_tick(&b, 1030);
+	dect_base_nlr_tick(&b, 1030 + 2 * DECT_BASE_NLR_COM_MS);
+	CHECK_EQ(n_sent, 0u);
+	CHECK_EQ(b.main_link.active, 1);
+	CHECK_EQ(b.main_link.handle, 1);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/* A ciphered main link becomes a side link: the chip has its key already, it goes there once (review of #32). */
+static void test_the_call_key_is_not_sent_again(void)
+{
+	struct dect_base b;
+
+	dect_base_init(&b);
+	b.ops = &ops;
+	dect_base_conn_up(&b, 2, 0);
+	b.main_link.cipher_started = 1;
+	b.main_link.link.mm.cipher_state = DECT_MM_CIPHER_READY;
+	n_sent = 0;
+	dect_base_main_cipher_tick(&b, 10);
+	CHECK_EQ(n_sent, 1u);
+	CHECK_EQ(sent[0].prim, 0x0208);
+	dect_base_conn_up(&b, 1, 20);
+	CHECK_EQ(b.side[0].handle, 2);
+	log_all[0] = '\0';
+	dect_base_side_cipher_tick(&b, 0, 30);
+	CHECK_EQ(n_sent, 1u);
+	CHECK(strstr(log_all, "CIPHER-REQUEST") == NULL);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/*
+ * A page response on a side link swaps it with the main link while that one waits for its release (review of #32). Another
+ * handset took the main link while the base paged, and its own call was refused: its link is released, the ringing one not.
+ */
+static void test_a_promoted_side_link_leaves_the_release_behind(void)
+{
+	static const uint8_t ipui[] = { 0x80, 0xa8, 0x03, 0x55, 0x66, 0x77, 0x88 };
+	static const uint8_t resp[] = { 0x00, 0x71, 0x05, 0x07, 0x80, 0xa8, 0x03, 0x55, 0x66, 0x77, 0x88 };
+	struct dect_base b;
+	unsigned i, released = 0;
+
+	dect_base_init(&b);
+	b.ops = &ops;
+	b.cfg.nlr = 1;
+	b.n_hs = 2;
+	b.prof[0].lce_release_after_call = b.prof[1].lce_release_after_call = 1;
+	memcpy(b.hs[1].cc_port_id, ipui, sizeof(ipui));
+	b.hs[1].cc_port_id_len = sizeof(ipui);
+	b.ring.hs = 1;
+	b.ring.state = DECT_BASE_RING_PAGING;
+	dect_base_conn_up(&b, 1, 0);
+	CHECK_EQ(b.ring.state, DECT_BASE_RING_WAIT_PAGE_RESP);
+	CHECK_EQ(dect_base_serve(&b, 0, ""), 1);	/* it is the other handset's */
+	b.main_link.link.cc.state = DECT_CC_ST_ACTIVE;
+	dect_base_nlr_tick(&b, 10);
+	dect_base_conn_up(&b, 2, 15);			/* the main link is busy: a side link */
+	CHECK_EQ(b.side[0].handle, 2);
+	CHECK_EQ(dect_cc_release(&b.main_link.link.cc), 0);
+	dect_base_nlr_tick(&b, 20);
+	CHECK_EQ(b.main_link.nlr_armed, 1);
+	n_sent = 0;
+	hs_sends(&b, 2, resp, sizeof(resp));
+	CHECK_EQ(b.main_link.handle, 2);
+	CHECK_EQ(b.side[0].handle, 1);
+	CHECK_EQ(b.main_link.nlr_armed, 0);
+	CHECK_EQ(b.main_link.cc_was_busy, 0);
+	dect_base_nlr_tick(&b, 110);
+	dect_base_nlr_tick(&b, 110 + 2 * DECT_BASE_NLR_COM_MS);
+	for (i = 0; i < n_sent; i++)
+		if (sent[i].prim == 0x0202u) {
+			released++;
+			CHECK_EQ(sent[i].param[0], 1);
+		}
+	CHECK_EQ(released, 1u);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
 /*
  * The SUOTA answer: the two messages of a bench trace. One answer, with
  * the exact bytes. A URL split over fragments counts down in 'URL to
@@ -458,6 +605,10 @@ int main(void)
 	test_verbose_logs_a_side_link();
 	test_the_link_waits_for_the_release_com();
 	test_the_idle_main_link_becomes_a_side_link();
+	test_a_pending_release_stays_with_its_link();
+	test_a_pending_release_ends_with_its_link();
+	test_the_call_key_is_not_sent_again();
+	test_a_promoted_side_link_leaves_the_release_behind();
 	test_progress_in_band_follows_the_profile();
 	test_suota_answer_once_with_exact_bytes();
 	test_suota_answer_on_a_side_link();

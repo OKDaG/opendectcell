@@ -1175,5 +1175,6 @@ that does not set the key sees no change on the air. Tests: `dial-refused.trace`
 `nlr_com_by`; new `DECT_BASE_NLR_COM_MS` (1000). With `cfg.nlr`, `dect_base_nlr_tick()` releases the link after a call the base ended only once the handset has answered our {CC-RELEASE} (<CC.02>
 stopped, EN 300 175-5 §9.5.1), or after 1 s; it used to go at LAPC's acknowledgement of the {CC-RELEASE}. A call the handset ended is released as before. `dect_base_conn_up()`: when a new
 connection takes the main link, the idle one it carried becomes a side link (`link_up` is called for it) and its handset is still answered; the library used to forget it while the chip kept it up.
-With no side link free it is released (0x0202). Layout change; behaviour changes for every host that sets `nlr` or serves more than one handset. Tests: `test_base.c`, `dial-refused.trace`,
+With no side link free it is released (0x0202), and also when its call has just ended and the release is pending: then at once, without the wait for the {CC-RELEASE-COM}; `dect_base_side_promote()`
+does the same with the main link it swaps out. Layout change; behaviour changes for every host that sets `nlr` or serves more than one handset. Tests: `test_base.c`, `dial-refused.trace`,
 `promote.trace`, `call-in.trace`.
