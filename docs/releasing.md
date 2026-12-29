@@ -42,7 +42,8 @@ carries (`usr/share/opendectcell/boards`: only the target's own).
 
 Collect the files for the release: the apks (the architecture-independent `luci-app-opendectcell` and
 `opendectcell-carddav` are identical for both targets: take one copy), the images and manifests, and
-`sha256sum *.apk *sysupgrade* > SHA256SUMS`. Leave out packages for boards the release does not support.
+`sha256sum *.apk *sysupgrade* > SHA256SUMS`. Rename files with a `~` in their name first (to `.`): GitHub does
+that at the upload, and the checksum list would name files that do not exist. The workflow does it itself. Leave out packages for boards the release does not support.
 
 ## Signing
 
