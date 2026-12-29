@@ -15,7 +15,7 @@ that only interoperates with the hardware, the work is split in two, and only fa
 **The record.** Questions and answers are numbered files in a record kept outside this repository. In the code and the
 documents, **`[CR A-0124]`** means "answer 124 of that record": the fact it gives is cited so a reader can tell where a
 statement about the chip comes from. Other labels (`[CR 7362SL/A-0002]` for the 7362 SL, `[CR COMMAND_SET §8.2]` and similar)
-cite a section of an answer. `[CR 7490/A-0001]` to `A-0008`, `[CR 7490/A-0022]` to `A-0031` and `[CR WASP/A-0001]`, `A-0002` come from the contributor of the
+cite a section of an answer. `[CR 7490/A-0001]` to `A-0008`, `A-0014`, `A-0019`, `A-0021`, `A-0022` to `A-0032` and `[CR WASP/A-0001]`, `A-0002` come from the contributor of the
 7490 port, who ran a clean room of their own; the maintainer holds a copy of those questions and answers. The record is not published; the statements it supports are written out in this repository's
 documents ([docs/stub-api.md](stub-api.md) and the others), in our own words.
 
