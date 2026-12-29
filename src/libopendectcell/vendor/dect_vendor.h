@@ -53,7 +53,8 @@ struct dect_vendor_ops {
 	/*
 	 * The next NWK message for the handset, 0: none now. answers_only: the
 	 * link is in a call, or the handset is not through its location
-	 * registration, so nothing but answers to what it sent. *what is a word
+	 * registration, so nothing but answers to what it sent; the module has
+	 * to see to that, the base cannot tell the two apart. *what is a word
 	 * for the log. Asked once per tick, and only while nothing else waits
 	 * on the link: one message at a time.
 	 */
