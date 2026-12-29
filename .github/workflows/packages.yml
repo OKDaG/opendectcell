@@ -198,6 +198,9 @@ jobs:
         run: |
           cd out
           rm -f SHA256SUMS-*.images
+          # GitHub turns the ~ of a version into a dot in the name of an uploaded file: rename first, so that
+          # SHA256SUMS names the files people download
+          for f in *~*; do [ -e "$f" ] || continue; mv "$f" "$(echo "$f" | tr '~' .)"; done
           sha256sum *.apk *sysupgrade* > SHA256SUMS
           notes=../tools/release/notes-${TAG#v}.md
           [ -f "$notes" ] || notes=../tools/release/notes.md
