@@ -71,7 +71,7 @@ Gigaset A540. The full list is in [docs/status.md](docs/status.md), and what com
 
 **Tested handsets:** Gigaset A540 CAT, Gigaset C430A, Gigaset AS690H, AVM
 FRITZ!Fon C4 and, with their device profiles, the Gigaset SL450 ax and the Motorola O201. The Gigaset S68H
-registers and takes calls (one user's report). **Known problems:** the Siemens C45 and C450 register and
+and AS415H register and take calls (one user's report each). **Known problems:** the Siemens C45 and C450 register and
 can dial out, but do not ring on incoming calls; the Motorola O201 goes on ringing for 10 to 15 seconds after the caller
 hangs up ([docs/status.md](docs/status.md)). openDECTcell follows the DECT standards, so other GAP or CAT-iq
 handsets should work as well. Please [tell us](CONTRIBUTING.md) how yours
