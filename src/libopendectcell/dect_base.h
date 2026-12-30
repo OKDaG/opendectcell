@@ -293,6 +293,9 @@ struct dect_base_link {
 	int      nlr_lia;		/* ... and it was list access: DISC first */
 	uint64_t nlr_disc_at;		/* ... DISC queued at, 0 = not yet */
 	uint64_t nlr_com_by;		/* ... wait for {CC-RELEASE-COM} until */
+	uint32_t ended_seen;		/* link.cc.stats.ended, as the last dect_base_nlr_tick() saw it */
+	uint64_t settle_until;		/* a call has ended here: no {CC-SETUP} on this link before that */
+	uint64_t settle_max;		/* ... which a missing {CC-RELEASE-COM} moves on to this at most */
 };
 
 /*
@@ -1307,6 +1310,40 @@ void dect_base_lists_tick(struct dect_base *b, uint64_t now);
  * the old link is released at once.
  */
 #define DECT_BASE_NLR_COM_MS	1000u
+/*
+ * After a call no {CC-SETUP} goes over its link until the link is down or this
+ * long has passed (dect_base_link.settle_until): it would be lost with the
+ * link. The end of a call says nothing of who releases the link, or whether
+ * anyone does, so one rule holds for every link and every way to end a call.
+ *
+ * DECT_BASE_CALL_SETTLE_MS, from the end of the call or, if the base ended it,
+ * from the {CC-RELEASE-COM}: a FRITZ!Fon C6 releases the link itself. Measured
+ * (7490, 2026-12-29, two calls): the link was down 507 and 512 ms after our
+ * {CC-RELEASE}, the {CC-RELEASE-COM} in between, without a release reason.
+ * Chosen: 2 s, four times that. After a "partial release" the link is kept for
+ * <LCE.02>, 3 to 10 s, for what may follow (EN 300 175-5 §14.2.7.2, A.6): 2 s
+ * is less. A handset that keeps the link up answers no page, so it is rung
+ * over it after that. Less than the 3 s between two pages, too: one that has
+ * let go is not rung later for it, the next page finds it.
+ *
+ * DECT_BASE_CALL_COM_MS, from the end of the call, bounds that wait if the
+ * {CC-RELEASE-COM} does not come: <CC.02> gives the handset 36 s for it, too
+ * long to keep a new call waiting on a link that stays up. Measured (7490,
+ * 2026-12-29 and 2026-12-30, FRITZ!Fon C6, three builds): the link was down at
+ * most 762 ms after our {CC-RELEASE}. Chosen: 4 s, five times that and twice
+ * DECT_BASE_CALL_SETTLE_MS, so a {CC-RELEASE-COM} within 2 s still gets the
+ * whole 2 s after it. A known limit: one that comes later still, when a new
+ * {CC-SETUP} is out on the same transaction, 0, ends the new call. Gigasets
+ * refuse value 1, so the new call does not take it (dect_cc_set_next_ti()).
+ *
+ * DECT_BASE_RELEASE_SENT_MS, from our 0x0202: the chip's DLC guards a release
+ * with about 5 s [CR A-0053]. Chosen: 6 s. A link still up then did not go
+ * down, and is used again rather than lost to every call.
+ */
+#define DECT_BASE_CALL_SETTLE_MS	2000u
+#define DECT_BASE_CALL_COM_MS		4000u
+#define DECT_BASE_RELEASE_SENT_MS	6000u
+/* It also notes, for the main link and the side links, the calls that have ended (DECT_BASE_CALL_SETTLE_MS). */
 void dect_base_nlr_tick(struct dect_base *b, uint64_t now);
 
 /*

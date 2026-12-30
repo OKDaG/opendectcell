@@ -1364,6 +1364,49 @@ static int ring_in_use(struct dect_base *b, uint64_t now)
 	return 0;
 }
 
+static int nlr_pending(const struct dect_base *b);
+
+/*
+ * The last call on this link is over, and the link may be going down: the base releases it, or the handset does. It is not
+ * one a new call may use, whatever the handset's profile: a SETUP would be lost with the link. After a call the base ended, the
+ * {CC-RELEASE-COM} still due could end the new call too, it names the transaction the SETUP would use, 0. A call that ended
+ * since the last tick counts already. It ends by itself: note_call_end() moves settle_until on only while the {CC-RELEASE-COM}
+ * is due, and not beyond DECT_BASE_CALL_COM_MS. An internal call or a side ring pages for 60 s, longer than that.
+ */
+static int link_ending(const struct dect_base *b, const struct dect_base_link *bl, uint64_t now)
+{
+	return bl->link.cc.stats.ended != bl->ended_seen || now < bl->settle_until || (bl == &b->main_link && nlr_pending(b));
+}
+
+/* No {CC-SETUP} on this link for ms from now, or longer where that holds already. */
+static void link_settle(struct dect_base_link *bl, uint64_t now, unsigned ms)
+{
+	if (bl->settle_until < now + ms)
+		bl->settle_until = now + ms;
+}
+
+/*
+ * A call that has ended on this link since the last tick, or one whose {CC-RELEASE-COM} is due: see DECT_BASE_CALL_SETTLE_MS
+ * and, for a {CC-RELEASE-COM} that does not come, DECT_BASE_CALL_COM_MS.
+ */
+static void note_call_end(struct dect_base_link *bl, uint64_t now)
+{
+	const struct dect_cc *cc = &bl->link.cc;
+	uint64_t ms = DECT_BASE_CALL_SETTLE_MS;
+
+	if (!bl->active)
+		return;
+	if (cc->stats.ended != bl->ended_seen) {
+		bl->ended_seen = cc->stats.ended;
+		bl->settle_max = now + DECT_BASE_CALL_COM_MS;
+	} else if (!cc->release_armed || now >= bl->settle_max) {
+		return;
+	}
+	if (ms > bl->settle_max - now)
+		ms = bl->settle_max - now;
+	link_settle(bl, now, (unsigned)ms);
+}
+
 void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 {
 	struct dect_base_ring *r = &b->ring;
@@ -2055,7 +2098,8 @@ void dect_base_ic_tick(struct dect_base *b, uint64_t now)
 			    ic->st == DECT_BASE_IC_PAGING; k++)
 			if (b->side[k].active &&
 			    b->side[k].adopted == ic->target &&
-			    !dect_cc_busy(&b->side[k].link.cc))
+			    !dect_cc_busy(&b->side[k].link.cc) &&
+			    !link_ending(b, &b->side[k], now))
 				dect_base_ic_setup(b, (int)k, now,
 					"came up (adopted, no page response)");
 		/*
@@ -2070,6 +2114,7 @@ void dect_base_ic_tick(struct dect_base *b, uint64_t now)
 		if (ic->st == DECT_BASE_IC_PAGING && ic->caller != -1 &&
 		    b->main_link.active &&
 		    !dect_cc_busy(&b->main_link.link.cc) &&
+		    !link_ending(b, &b->main_link, now) &&
 		    b->main_link.link.mm.adopted == ic->target)
 			dect_base_ic_setup(b, -1, now,
 				"came up (adopted, no page response)");
@@ -2258,7 +2303,8 @@ void dect_base_side_ring_tick(struct dect_base *b, struct dect_base_call *c,
 	for (k = 0; k < DECT_BASE_SIDES && c->party == DECT_BASE_PARTY_PAGING;
 	     k++)
 		if (b->side[k].active && b->side[k].adopted == c->target &&
-		    !dect_cc_busy(&b->side[k].link.cc))
+		    !dect_cc_busy(&b->side[k].link.cc) &&
+		    !link_ending(b, &b->side[k], now))
 			dect_base_side_ring_setup(b, c, k, now, "came up "
 				"(adopted, no page response)");
 	if (c->party != DECT_BASE_PARTY_PAGING || now < c->page_at)
@@ -4147,8 +4193,12 @@ void dect_base_nlr_tick(struct dect_base *b, uint64_t now)
 	struct dect_base_link *bl = &b->main_link;
 	struct dect_link *l = &bl->link;
 	int busy = bl->active && dect_cc_busy(&l->cc);
+	unsigned k;
 	int i;
 
+	note_call_end(bl, now);
+	for (k = 0; k < DECT_BASE_SIDES; k++)
+		note_call_end(&b->side[k], now);
 	if (busy || !bl->active) {
 		bl->nlr_armed = 0;
 		bl->nlr_disc_at = 0;
@@ -4183,6 +4233,7 @@ void dect_base_nlr_tick(struct dect_base *b, uint64_t now)
 	if (bl->nlr_lia && now - bl->nlr_disc_at < 100u)
 		return;			/* let the DISC reach the air */
 	bl->nlr_armed = 0;
+	link_settle(bl, now, DECT_BASE_RELEASE_SENT_MS);
 	chip_mail(b, 0x0202u, &bl->handle, 1);	/* release [CR A-0127] */
 	dect_base_log(b, "link: released after the %s (0x0202 on handle %u, "
 		      "nlr)", bl->nlr_lia ? "list session, DISC first" : "call",
@@ -5121,6 +5172,7 @@ void dect_base_main_cc_setup(struct dect_base *b)
 
 	dect_cc_init(&l->cc);
 	b->main_link.rejected_seen = 0;
+	b->main_link.ended_seen = 0;
 	/*
 	 * The lists a CAT-iq handset reads before it calls itself synchronised
 	 * (TS 102 527-3 7.4.10): one line, and the Internal Names List with
@@ -5199,6 +5251,7 @@ void dect_base_main_open(struct dect_base *b, uint8_t handle)
 	}
 	bl->bound = 0;
 	bl->connect_staged = 0;
+	bl->settle_until = 0;
 	bl->cipher_started = 0;
 	bl->cipher_done = 0;
 	bl->cipher_reject_seen = 0;
@@ -5278,6 +5331,8 @@ int dect_base_side_start(struct dect_base *b, uint8_t handle)
 	bl->located_seen = 0;
 	bl->auth_refused = 0;
 	bl->rejected_seen = 0;
+	bl->ended_seen = 0;
+	bl->settle_until = 0;
 	dect_base_log(b, "side: connection up (handle %u) -- handle %u is busy, "
 		      "so it gets a side link (location registration and list "
 		      "access only)", handle, b->main_link.handle);
@@ -5316,6 +5371,8 @@ int dect_base_side_promote(struct dect_base *b, unsigned k,
 	size_t tgt_len;
 	const uint8_t *tgt = dect_base_ring_port_id(b, &tgt_len);
 	int old_main, pending;
+	uint64_t until;
+	uint32_t ended;
 	uint8_t h;
 
 	/* not mid-enrolment either: a side link cannot persist a key */
@@ -5336,6 +5393,15 @@ int dect_base_side_promote(struct dect_base *b, unsigned k,
 	h = ml->handle;
 	ml->handle = sl->handle;
 	sl->handle = h;
+	until = ml->settle_until;
+	ml->settle_until = sl->settle_until;
+	sl->settle_until = until;
+	until = ml->settle_max;
+	ml->settle_max = sl->settle_max;
+	sl->settle_max = until;
+	ended = ml->ended_seen;
+	ml->ended_seen = sl->ended_seen;
+	sl->ended_seen = ended;
 	sl->adopted = old_main;
 	if (b->ops && b->ops->swapped)
 		b->ops->swapped(b->ctx, k);
@@ -5384,6 +5450,7 @@ int dect_base_side_promote(struct dect_base *b, unsigned k,
 	if (pending) {		/* side links have no release tick */
 		dect_base_log(b, "link: its call has ended -- releasing the "
 			      "side link on handle %u", (unsigned)sl->handle);
+		link_settle(sl, now, DECT_BASE_RELEASE_SENT_MS);
 		chip_mail(b, 0x0202u, &sl->handle, 1);
 	}
 	return 1;
@@ -5494,6 +5561,9 @@ static void main_aside(struct dect_base *b, int pending)
 	sl->active = 1;
 	sl->lane = -1;
 	sl->cipher_done = ml->cipher_done;	/* or the key goes out twice */
+	sl->settle_until = ml->settle_until;
+	sl->settle_max = ml->settle_max;
+	sl->ended_seen = ml->ended_seen;
 	/* what it said so far was the main link's to answer */
 	sl->adopted = sl->link.mm.adopted;
 	sl->located_seen = sl->link.mm.stats.located;
