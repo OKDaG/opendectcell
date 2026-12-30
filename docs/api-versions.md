@@ -1184,7 +1184,8 @@ with it, or ended by the late {CC-RELEASE-COM} of the old one, on the same trans
 `DECT_BASE_CALL_SETTLE_MS` (2000) from the end of the call or its {CC-RELEASE-COM}, or for the new `DECT_BASE_RELEASE_SENT_MS` (6000) from our 0x0202. If the {CC-RELEASE-COM} does not come, the rest ends at the new
 `DECT_BASE_CALL_COM_MS` (4000) from the end of the call, not with <CC.02> (36 s). An internal call and a side ring page meanwhile and use the link after that, if it is still up. So a call right after another rings up to
 3 s later than over the link: with the next page, or, on a link the handset keeps, after 2 s, 4 s at most. `struct dect_base_link` gains `ended_seen`, `settle_until` and `settle_max`, `struct dect_cc_stats` `ended` (calls
-that are over); `dect_base_nlr_tick()` notes the ends, on side links too. Tests: `test_base.c`, `test_cc.c`.
+that are over); `dect_base_nlr_tick()` notes the ends, on side links too. The same rest, `DECT_BASE_RELEASE_SENT_MS`, holds for a link the base paged up for a notice (missed calls, messages) or the time and
+releases itself (`dect_base_time_tick()`). Tests: `test_base.c`, `test_cc.c`.
 
 **162.** dect_base.h, dect_profile.h, dect_proto.h, 2026-12-24, issue #28: **a handset can be rung over a link it holds open.** New profile key `lce.ring_on_link` (`page`, `setup`; default `page`):
 `struct dect_hs_profile` gains `lce_ring_on_link`, `struct dect_base_cfg` gains `ring_on_link` (`setup` for every handset; dect-stubd: `-a ringlink`), `struct dect_base` gains `last_handle`,

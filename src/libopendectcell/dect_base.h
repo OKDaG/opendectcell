@@ -1353,8 +1353,9 @@ void dect_base_lists_tick(struct dect_base *b, uint64_t now);
  * {CC-SETUP} is out on the same transaction, 0, ends the new call. Gigasets
  * refuse value 1, so the new call does not take it (dect_cc_set_next_ti()).
  *
- * DECT_BASE_RELEASE_SENT_MS, from our 0x0202: the chip's DLC guards a release
- * with about 5 s [CR A-0053]. Chosen: 6 s. A link still up then did not go
+ * DECT_BASE_RELEASE_SENT_MS, from our 0x0202, after a call or after a notice
+ * or the time (dect_base_time_tick()): the chip's DLC guards a release with
+ * about 5 s [CR A-0053]. Chosen: 6 s. A link still up then did not go
  * down, and is used again rather than lost to every call.
  */
 #define DECT_BASE_CALL_SETTLE_MS	2000u

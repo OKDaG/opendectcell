@@ -1376,15 +1376,27 @@ static int ring_on_link(const struct dect_base *b, unsigned t)
 static int nlr_pending(const struct dect_base *b);
 
 /*
- * The last call on this link is over, and the link may be going down: the base releases it, or the handset does. It is not
- * one a new call may use, whatever the handset's profile: a SETUP would be lost with the link. After a call the base ended, the
- * {CC-RELEASE-COM} still due could end the new call too, it names the transaction the SETUP would use, 0. A call that ended
- * since the last tick counts already. It ends by itself: note_call_end() moves settle_until on only while the {CC-RELEASE-COM}
- * is due, and not beyond DECT_BASE_CALL_COM_MS. An internal call or a side ring pages for 60 s, longer than that.
+ * The last call on this link is over, and the link may be going down: the base releases it, or the handset does. Or the base
+ * has released a link it had paged up for a notice or the time. It is not one a new call may use, whatever the handset's
+ * profile: a SETUP would be lost with the link. After a call the base ended, the {CC-RELEASE-COM} still due could end the new
+ * call too, it names the transaction the SETUP would use, 0. A call that ended since the last tick counts already. It ends by
+ * itself: note_call_end() moves settle_until on only while the {CC-RELEASE-COM} is due, and not beyond DECT_BASE_CALL_COM_MS.
+ * An internal call or a side ring pages for 60 s, longer than that.
  */
 static int link_ending(const struct dect_base *b, const struct dect_base_link *bl, uint64_t now)
 {
 	return bl->link.cc.stats.ended != bl->ended_seen || now < bl->settle_until || (bl == &b->main_link && nlr_pending(b));
+}
+
+/* The main link or the side link that l is part of. */
+static struct dect_base_link *link_home(struct dect_base *b, const struct dect_link *l)
+{
+	unsigned k;
+
+	for (k = 0; k < DECT_BASE_SIDES; k++)
+		if (l == &b->side[k].link)
+			return &b->side[k];
+	return &b->main_link;
 }
 
 /* No {CC-SETUP} on this link for ms from now, or longer where that holds already. */
@@ -4078,6 +4090,7 @@ void dect_base_time_tick(struct dect_base *b, uint64_t now)
 	    now - tu->sent_at < DECT_BASE_TIME_SENT_MS)
 		return;
 	if (!dect_cc_busy(&l->cc)) {
+		link_settle(link_home(b, l), now, DECT_BASE_RELEASE_SENT_MS);
 		chip_mail(b, 0x0202u, &l->handle, 1);	/* [CR A-0127] */
 		dect_base_log(b, "time: link released (0x0202 on handle %u)%s",
 			      (unsigned)l->handle,
