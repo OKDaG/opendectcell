@@ -1192,4 +1192,4 @@ releases itself (`dect_base_time_tick()`). Tests: `test_base.c`, `test_cc.c`.
 `main_up_ms` and `side_up_ms`; new `DECT_BASE_OWN_LINK_MS` (1000). With `setup`, a call to a handset that holds a link sends the {CC-SETUP} over that link, with no release and no page; external
 calls, internal calls and calls on a side link alike. Only over the link of the handset called: one that has named itself, or one on the connection handle where that handset last proved its
 identity; otherwise it is paged as before. Layout change; a host and a handset that do not set it see no change from the key. Tests: `test_base.c`, `test_profile.c`.
-An incoming call to a handset with `setup` waits for a link a call has just ended on (161), then pages or rings over it; `struct dect_base_ring` gains `settling` for that.
+An incoming call to a handset with `setup` waits for a link a call has just ended on, or the base has released after a notice (161), then pages or rings over it; `struct dect_base_ring` gains `settling` for that.

@@ -1011,6 +1011,46 @@ static void test_no_call_over_a_link_released_after_a_notice(void)
 	n_sent = 0;
 }
 
+/* The same for a call from outside to a handset that is rung over the link it holds: it waits, and pages when the link is down. */
+static void test_ring_on_link_leaves_a_link_released_after_a_notice(void)
+{
+	struct dect_base b;
+	struct dect_base_link *bl;
+	uint64_t t;
+	int n, target, stays;
+
+	for (n = 0; n < 4; n++) {
+		target = n & 1 ? 0 : -1;
+		stays = n >= 2;
+		notice_released(&b, target);
+		b.prof[0].lce_ring_on_link = 1;
+		bl = dect_base_party_link(&b, target);
+		dect_base_party_link(&b, target < 0 ? 0 : -1)->link.cc.state = DECT_CC_ST_NULL;
+		b.ring.hs = 0;
+		b.ring.now = 1;
+		for (t = 10000; t < 10000 + (stays ? DECT_BASE_RELEASE_SENT_MS : 500); t += 100) {
+			tick_acked(&b, t);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_IDLE);
+			CHECK(link_of_1(&b) == bl && !dect_cc_busy(&bl->link.cc));
+		}
+		if (stays) {
+			tick_acked(&b, t);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_DONE);
+			CHECK(b.main_link.handle == 1 && dect_cc_busy(&b.main_link.link.cc));
+		} else {
+			dect_base_conn_down(&b, 1, 1);
+			tick_acked(&b, t);
+			if (target == 0)	/* DECT 2 holds the main link: that one is released first, as ever */
+				tick_acked(&b, t + DECT_BASE_RELEASE_WAIT_MS);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_PAGING);
+			CHECK_EQ(b.ring.pages, 1);
+		}
+		log_all[0] = '\0';
+	}
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
 /*
  * DECT 1 has hung up, and the base's answer is not acknowledged yet: the 0x0202 waits for that, longer than the link rests after
  * the call. The internal call does not go over the link before the 0x0202 either.
@@ -1608,6 +1648,7 @@ int main(void)
 	test_a_call_that_ended_since_the_tick_counts();
 	test_no_call_between_the_release_and_the_link_down();
 	test_no_call_over_a_link_released_after_a_notice();
+	test_ring_on_link_leaves_a_link_released_after_a_notice();
 	test_no_call_while_the_release_waits();
 	test_a_side_ring_outlives_the_call_before();
 	test_a_release_com_after_the_limit();

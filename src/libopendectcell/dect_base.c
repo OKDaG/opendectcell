@@ -1624,9 +1624,10 @@ void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 		 * [CR 7490/A-0022 §4.2], with the same audio mails as after a
 		 * page [CR 7490/A-0023 §2]. Only on the target's own link:
 		 * with two handsets the link up may be the other one's. A
-		 * link a call has just ended on (link_ending()) is waited
-		 * for: it goes down, and the handset answers a page again,
-		 * or the handset keeps it, and is rung over it.
+		 * link a call has just ended on, or the base has released
+		 * after a notice (link_ending()), is waited for: it goes
+		 * down, and the handset answers a page again, or the
+		 * handset keeps it, and is rung over it.
 		 * Observed 2026-12-17 on a 7490
 		 * (STUB 07.63): a FRITZ!Fon C6, which holds a link for 19 to
 		 * 43 s every minute or so and does not answer pages then,
@@ -1636,8 +1637,8 @@ void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 		 */
 		if (ring_on_link(b, r->hs) && ring_link_ending(b, now)) {
 			if (!r->settling)
-				dect_base_log(b, "ring: a call has just ended on DECT %u's link -- waiting for the link to go "
-					      "down or to stay", dect_base_slot(b, r->hs));
+				dect_base_log(b, "ring: DECT %u's link may be going down after a call or a notice -- waiting "
+					      "for it to go down or to stay", dect_base_slot(b, r->hs));
 			r->settling = 1;
 			return;
 		}
