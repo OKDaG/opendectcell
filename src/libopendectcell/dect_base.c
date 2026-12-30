@@ -1468,13 +1468,26 @@ static int link_is_own(struct dect_base *b, int p, unsigned t, uint64_t now)
 	const struct dect_base_link *bl = dect_base_party_link(b, p);
 
 	return ring_on_link(b, t) && bl->active && bl->link.mm.adopted < 0 &&
-	       !dect_base_link_use(&bl->link) &&
+	       !dect_base_link_use(&bl->link) && !link_ending(b, bl, now) &&
 	       now - (p < 0 ? b->main_up_ms : b->side_up_ms[p]) >= DECT_BASE_OWN_LINK_MS &&
 	       b->last_handle[t] == bl->handle + 1u && link_take(b, p, t);
 }
 
 static int main_swap(struct dect_base *b, unsigned k, int old_main, unsigned t);
 static void side_release(struct dect_base *b, unsigned k, uint64_t now);
+
+/* The ring target's link, main or side, is one a call has just ended on. */
+static int ring_link_ending(struct dect_base *b, uint64_t now)
+{
+	unsigned k;
+
+	if (b->main_link.active && link_ending(b, &b->main_link, now) && link_is_target(b))
+		return 1;
+	for (k = 0; k < DECT_BASE_SIDES; k++)
+		if (b->side[k].active && b->side[k].adopted == (int)b->ring.hs && link_ending(b, &b->side[k], now))
+			return 1;
+	return 0;
+}
 
 /* The ring target holds a side link: bring it to the main link, where the ring is. */
 static void ring_link_to_main(struct dect_base *b, uint64_t now)
@@ -1598,7 +1611,10 @@ void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 		 * 7490 host rings every handset this way when a link is up
 		 * [CR 7490/A-0022 §4.2], with the same audio mails as after a
 		 * page [CR 7490/A-0023 §2]. Only on the target's own link:
-		 * with two handsets the link up may be the other one's.
+		 * with two handsets the link up may be the other one's. A
+		 * link a call has just ended on (link_ending()) is waited
+		 * for: it goes down, and the handset answers a page again,
+		 * or the handset keeps it, and is rung over it.
 		 * Observed 2026-12-17 on a 7490
 		 * (STUB 07.63): a FRITZ!Fon C6, which holds a link for 19 to
 		 * 43 s every minute or so and does not answer pages then,
@@ -1606,6 +1622,14 @@ void dect_base_ring_tick(struct dect_base *b, uint64_t now)
 		 * measurement above is from another box and an older audio
 		 * path, so the default stays as it is.
 		 */
+		if (ring_on_link(b, r->hs) && ring_link_ending(b, now)) {
+			if (!r->settling)
+				dect_base_log(b, "ring: a call has just ended on DECT %u's link -- waiting for the link to go "
+					      "down or to stay", dect_base_slot(b, r->hs));
+			r->settling = 1;
+			return;
+		}
+		r->settling = 0;
 		if (ring_on_link(b, r->hs) && !(bl->active && link_is_target(b)))
 			ring_link_to_main(b, now);
 		if (bl->active && ring_on_link(b, r->hs) && link_is_target(b)) {
@@ -2315,6 +2339,7 @@ void dect_base_ring_main(struct dect_base *b, struct dect_base_call *c,
 	b->ring.setup_tries = 0;
 	b->ring.pages = 0;
 	b->ring.wait_since = 0;
+	b->ring.settling = 0;
 }
 
 static void side_ring_page(struct dect_base *b, struct dect_base_call *c)
@@ -5914,7 +5939,7 @@ void dect_base_note_seen(struct dect_base *b, const struct dect_mm *mm, uint64_t
 		b->last_seen_ms[mm->adopted] = now;
 }
 
-/* The handset proved who it is on this link: its handle, for link_serves(). */
+/* The handset proved who it is on this link: its handle, for link_is_target() and link_is_own(). */
 static void note_handle(struct dect_base *b, const struct dect_base_link *bl)
 {
 	const struct dect_mm *mm = &bl->link.mm;

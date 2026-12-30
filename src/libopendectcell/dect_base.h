@@ -367,6 +367,7 @@ struct dect_base_ring {
 	enum dect_base_ring_state state;
 	uint64_t release_until;		/* give the link time to go down */
 	uint64_t wait_since;		/* a link in use held the ring back */
+	int      settling;		/* a link whose call has just ended holds it back (logged once) */
 	uint64_t resp_deadline;		/* fall back if no page response comes */
 	unsigned setup_tries;		/* refused CC-SETUPs */
 	/*

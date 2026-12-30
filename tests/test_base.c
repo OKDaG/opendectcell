@@ -322,12 +322,13 @@ static void test_ring_on_link_for_internal_calls_and_side_rings(void)
 {
 	static const uint8_t one[] = { 0x80, 0xa8, 0x03, 0x11, 0x22, 0x33, 0x44 };
 	static const uint8_t two[] = { 0x80, 0xa8, 0x03, 0x55, 0x66, 0x77, 0x08 };
-	/* the target's key, the handle it was last on (plus 1), the link's age, and whether the SETUP goes over it */
-	static const struct { uint8_t key, last; uint64_t age; int over_link; } c[] = {
-		{ 1, 2, DECT_BASE_OWN_LINK_MS, 1 },
-		{ 1, 2, DECT_BASE_OWN_LINK_MS - 1u, 0 },	/* may answer a page */
-		{ 1, 0, 60000, 0 },				/* whose link? */
-		{ 0, 2, 60000, 0 },				/* lce.ring_on_link = page */
+	/* the target's key, the handle it was last on (plus 1), the link's age, 0x0202 out, and whether the SETUP goes over it */
+	static const struct { uint8_t key, last; uint64_t age; int going, over_link; } c[] = {
+		{ 1, 2, DECT_BASE_OWN_LINK_MS, 0, 1 },
+		{ 1, 2, DECT_BASE_OWN_LINK_MS - 1u, 0, 0 },	/* may answer a page */
+		{ 1, 0, 60000, 0, 0 },				/* whose link? */
+		{ 0, 2, 60000, 0, 0 },				/* lce.ring_on_link = page */
+		{ 1, 2, 60000, 1, 0 },				/* being released */
 	};
 	struct dect_base b;
 	unsigned i, side;
@@ -358,6 +359,7 @@ static void test_ring_on_link_for_internal_calls_and_side_rings(void)
 		CHECK_EQ(b.side[0].active, 1);
 		b.prof[0].lce_ring_on_link = c[n].key;
 		b.last_handle[0] = c[n].last;
+		b.side[0].settle_until = c[n].going ? 90000 : 0;
 		n_sent = 0;
 		if (side) {
 			struct dect_base_call *cl = dect_base_call_new(&b);
@@ -635,6 +637,150 @@ static void test_the_call_key_is_not_sent_again(void)
 	dect_base_side_cipher_tick(&b, 0, 30);
 	CHECK_EQ(n_sent, 1u);
 	CHECK(strstr(log_all, "CIPHER-REQUEST") == NULL);
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/*
+ * The base has ended a call on the main link and the next one comes in at once. Its SETUP does not go over that link, although
+ * lce.ring_on_link = setup: the link is about to be released, and the {CC-RELEASE-COM} still due carries the transaction the new
+ * call would get. The handset is paged once the link is down.
+ */
+static void test_ring_on_link_leaves_an_ended_calls_link(void)
+{
+	static const uint8_t one[] = { 0x80, 0xa8, 0x03, 0x11, 0x22, 0x33, 0x44 };
+	static const uint8_t com[] = { 0x83, 0x5a };	/* our transaction, 0: the call was one we rang */
+	struct dect_base b;
+	int when;
+
+	/*
+	 * 0: the call has just ended; 1: the release waits for the {CC-RELEASE-COM}; 2: 0x0202 is out, the link not down yet;
+	 * 3: the handset ended the call
+	 */
+	for (when = 0; when < 4; when++) {
+		dect_base_init(&b);
+		b.ops = &ops;
+		b.cfg.nlr = 1;
+		b.n_hs = 1;
+		b.loaded[0] = 1;
+		b.hs[0].slot = 1;
+		memcpy(b.hs[0].port_id, one, sizeof(one));
+		b.hs[0].port_id_len = sizeof(one);
+		b.hs[0].cc_fixed_id_len = 5;
+		b.hs[0].cc_port_id_len = 7;
+		dect_base_load(&b, 0);
+		b.prof[0].lce_ring_on_link = b.prof[0].lce_release_after_call = 1;
+		dect_base_conn_up(&b, 2, 0);
+		b.ring.now = 1;
+		dect_base_ring_tick(&b, 1000);			/* the first call, over the link */
+		CHECK_EQ(b.ring.state, DECT_BASE_RING_DONE);
+		b.main_link.link.cc.state = DECT_CC_ST_ACTIVE;
+		dect_base_nlr_tick(&b, 2000);
+		if (when == 3)
+			b.main_link.link.cc.state = DECT_CC_ST_NULL;
+		else
+			CHECK_EQ(dect_cc_release(&b.main_link.link.cc), 0);
+		b.main_link.link.lapc.outstanding = 0;
+		b.main_link.link.lapc.txq_count = 0;
+		n_sent = 0;
+		if (when == 1 || when == 2)
+			dect_base_nlr_tick(&b, 2010);
+		if (when == 2)
+			dect_base_nlr_tick(&b, 2010 + DECT_BASE_NLR_COM_MS);
+		CHECK_EQ(n_sent, when == 2 ? 1u : 0u);		/* 0x0202 */
+
+		memset(&b.ring, 0, sizeof(b.ring));		/* the next call */
+		b.ring.now = 1;
+		dect_base_ring_tick(&b, 3020);
+		CHECK_EQ(b.ring.state, DECT_BASE_RING_IDLE);	/* it waits for the link */
+		CHECK_EQ(dect_cc_busy(&b.main_link.link.cc), 0);
+		hs_sends(&b, 2, com, sizeof(com));
+		n_sent = 0;
+		dect_base_conn_down(&b, 2, 1);
+		dect_base_ring_tick(&b, 3100);
+		CHECK_EQ(b.ring.state, DECT_BASE_RING_PAGING);
+		CHECK_EQ(n_sent, 1u);
+		CHECK_EQ(sent[0].prim, 0x0300);
+
+		/* the handset opens a link of its own again: that one is not the old one */
+		b.ring.state = DECT_BASE_RING_DONE;
+		dect_base_conn_up(&b, 2, 4000);
+		memset(&b.ring, 0, sizeof(b.ring));
+		b.ring.now = 1;
+		dect_base_ring_tick(&b, 6000);
+		CHECK_EQ(b.ring.state, DECT_BASE_RING_DONE);
+		CHECK_EQ(dect_cc_busy(&b.main_link.link.cc), 1);
+	}
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
+/*
+ * A ring fetches its target's side link to the main link, where another handset's call has just ended: that link's release goes
+ * with it (0x0202), and the ringing link stays up. A side link that is itself being released is not fetched.
+ */
+static void test_ring_on_link_leaves_the_release_behind(void)
+{
+	static const uint8_t one[] = { 0x80, 0xa8, 0x03, 0x11, 0x22, 0x33, 0x44 };
+	static const uint8_t two[] = { 0x80, 0xa8, 0x03, 0x55, 0x66, 0x77, 0x08 };
+	struct dect_base b;
+	int going;
+
+	for (going = 0; going < 2; going++) {
+		dect_base_init(&b);
+		b.ops = &ops;
+		b.cfg.nlr = 1;
+		b.cfg.two_calls = 1;
+		b.n_hs = 2;
+		b.loaded[0] = b.loaded[1] = 1;
+		b.hs[0].slot = 1;
+		b.hs[1].slot = 2;
+		memcpy(b.hs[0].port_id, one, sizeof(one));
+		memcpy(b.hs[1].port_id, two, sizeof(two));
+		b.hs[0].port_id_len = b.hs[1].port_id_len = sizeof(one);
+		b.hs[0].cc_fixed_id_len = b.hs[1].cc_fixed_id_len = 5;
+		b.hs[0].cc_port_id_len = b.hs[1].cc_port_id_len = 7;
+		dect_base_load(&b, 0);
+		b.prof[0].lce_release_after_call = b.prof[1].lce_release_after_call = 1;
+		b.prof[1].lce_ring_on_link = 1;
+		b.last_handle[1] = 3;				/* DECT 2 on handle 2 */
+		dect_base_conn_up(&b, 1, 0);
+		CHECK_EQ(dect_mm_adopt(&b.main_link.link.mm, one, sizeof(one)), 1);
+		b.main_link.link.cc.state = DECT_CC_ST_ACTIVE;
+		dect_base_nlr_tick(&b, 10);
+		dect_base_conn_up(&b, 2, 20);			/* DECT 2's own link, a side link */
+		CHECK_EQ(b.side[0].handle, 2);
+		if (going) {					/* it has named itself there */
+			CHECK_EQ(dect_mm_adopt(&b.side[0].link.mm, two, sizeof(two)), 1);
+			b.side[0].adopted = 1;
+		}
+		b.side[0].settle_until = going ? 2010 + 1 : 0;
+		CHECK_EQ(dect_cc_release(&b.main_link.link.cc), 0);
+		dect_base_nlr_tick(&b, 2000);
+		CHECK_EQ(b.main_link.nlr_armed, 1);
+		b.ring.hs = 1;
+		b.ring.now = 1;
+		n_sent = 0;
+		dect_base_ring_tick(&b, 2010);
+		if (going) {
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_IDLE);
+			CHECK_EQ(b.main_link.handle, 1);
+			CHECK_EQ(dect_cc_busy(&b.side[0].link.cc), 0);
+			continue;
+		}
+		CHECK_EQ(b.ring.state, DECT_BASE_RING_DONE);
+		CHECK_EQ(b.main_link.handle, 2);
+		CHECK_EQ(dect_cc_busy(&b.main_link.link.cc), 1);
+		CHECK_EQ(b.side[0].handle, 1);
+		CHECK_EQ(n_sent, 1u);
+		CHECK_EQ(sent[0].prim, 0x0202);
+		CHECK_EQ(sent[0].param[0], 1);
+		dect_base_nlr_tick(&b, 2020);
+		dect_base_nlr_tick(&b, 2020 + 2 * DECT_BASE_NLR_COM_MS);
+		CHECK_EQ(n_sent, 1u);				/* the ringing link stays */
+		CHECK_EQ(b.main_link.settle_until, 0);
+		CHECK_EQ(b.side[0].settle_until, 2010 + DECT_BASE_RELEASE_SENT_MS);
+	}
 	log_all[0] = logged[0] = '\0';
 	n_sent = 0;
 }
@@ -972,7 +1118,7 @@ static void test_the_end_of_a_call_moves_with_its_link(void)
 
 /*
  * A call on DECT 1's link is over and the next one for DECT 1 waits: whoever ended the first, on the main link or a side link,
- * whether or not the base releases the link then. The next one does not go over the link while
+ * whether or not the base releases the link then, with lce.ring_on_link and without. The next one does not go over the link while
  * that may still go down. If the handset releases it, as a FRITZ!Fon C6 does (7490, 2026-12-29), the handset is paged; if the
  * handset keeps it, the call goes over it in the end, long before the pages are used up.
  */
@@ -981,28 +1127,32 @@ static void test_no_call_over_a_link_that_is_ending(void)
 	static const uint8_t com[] = { 0x83, 0x5a }, rel[] = { 0x83, 0x4d };
 	/* no call before; the base ended it, answered or not; the handset ended it; a call shorter than a tick */
 	enum { IDLE, ANSWERED, NO_ANSWER, HANDSET, SHORT, ENDS };
-	/* the internal call, target on a side link or on the main link; a side ring */
-	enum { IC_SIDE, IC_MAIN, RING_SIDE, WAYS };
+	/* the internal call, target on a side link or on the main link; a side ring; the main ring, target there or on a side link */
+	enum { IC_SIDE, IC_MAIN, RING_SIDE, RING_MAIN, RING_FETCH, WAYS };
 	/* the base releases the main link after a call; the profile says no; -a nonlr */
 	enum { RELEASES, PROFILE_KEEPS, NO_NLR, KEEPS };
 	unsigned i;
 
-	for (i = 0; i < 2u * KEEPS * WAYS * ENDS; i++) {
-		const int drops = (int)(i % 2u), keep = (int)(i / 2u % KEEPS);
-		const int way = (int)(i / 2u / KEEPS % WAYS), end = (int)(i / 2u / KEEPS / WAYS);
-		const int p = way == IC_MAIN ? -1 : 0;
+	for (i = 0; i < 2u * 2u * KEEPS * WAYS * ENDS; i++) {
+		const int key = (int)(i % 2u), drops = (int)(i / 2u % 2u), keep = (int)(i / 4u % KEEPS);
+		const int way = (int)(i / 4u / KEEPS % WAYS), end = (int)(i / 4u / KEEPS / WAYS);
+		const int p = way == IC_MAIN || way == RING_MAIN ? -1 : 0;
+		const int ring = way == RING_MAIN || way == RING_FETCH;
 		const int released = p < 0 && keep == RELEASES;		/* 0x0202 from the base */
 		struct dect_base b;
 		struct dect_base_link *bl;
 		struct dect_base_call *c = NULL;
 		uint64_t t, at = 0, want;
 
-		if (end == IDLE && drops)
-			continue;
+		if ((ring && !key) || (end == IDLE && drops))
+			continue;		/* without the key a ring releases the link and pages */
 		two_on_links(&b, p);
+		b.prof[0].lce_ring_on_link = (uint8_t)key;
 		b.cfg.nlr = keep != NO_NLR;
 		b.prof[0].lce_release_after_call = keep != PROFILE_KEEPS;
 		bl = dect_base_party_link(&b, p);
+		if (ring)
+			dect_base_party_link(&b, p < 0 ? 0 : -1)->link.cc.state = DECT_CC_ST_NULL;
 		if (end != IDLE) {
 			if (end != SHORT)
 				rung_and_answered(&b, bl);
@@ -1020,6 +1170,9 @@ static void test_no_call_over_a_link_that_is_ending(void)
 			c = dect_base_call_new(&b);
 			c->id = 7;
 			dect_base_side_ring_start(&b, c, 0, 10000);
+		} else if (ring) {
+			b.ring.hs = 0;
+			b.ring.now = 1;
 		} else {
 			internal_call(&b, p < 0 ? 0 : -1, 10000);
 		}
@@ -1044,11 +1197,13 @@ static void test_no_call_over_a_link_that_is_ending(void)
 		if (drops) {
 			CHECK_EQ(at, 0);
 			CHECK_EQ(b.side[0].active && b.side[0].handle == 1, 0);
-			if (c)
+			if (ring)
+				CHECK_EQ(b.ring.state, DECT_BASE_RING_PAGING);
+			else if (c)
 				CHECK_EQ(c->party, DECT_BASE_PARTY_PAGING);
 			else
 				CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);
-			CHECK((c ? c->pages : b.ic.pages) >= 2u);
+			CHECK((ring ? b.ring.pages : c ? c->pages : b.ic.pages) >= (ring ? 1u : 2u));
 			continue;
 		}
 		switch (end) {
@@ -1073,11 +1228,13 @@ static void test_no_call_over_a_link_that_is_ending(void)
 		bl = link_of_1(&b);
 		CHECK_EQ(bl->link.cc.incoming, 1);
 		CHECK_EQ(bl->link.cc.state, DECT_CC_ST_CALL_PRESENT);
-		if (c)
+		if (ring)
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_DONE);
+		else if (c)
 			CHECK_EQ(c->party, 0);
 		else
 			CHECK_EQ(b.ic.st, DECT_BASE_IC_SETUP);
-		CHECK((c ? c->pages : b.ic.pages) < DECT_BASE_IC_PAGES);
+		CHECK((ring ? b.ring.pages : c ? c->pages : b.ic.pages) < DECT_BASE_IC_PAGES);
 	}
 	log_all[0] = logged[0] = '\0';
 	n_sent = 0;
@@ -1117,49 +1274,55 @@ static void test_an_internal_call_outlives_a_call_on_a_side_link(void)
 	struct dect_base b;
 	uint64_t t;
 	unsigned i;
+	int key;
 
-	two_on_links(&b, 0);
-	b.side[0].link.cc.state = DECT_CC_ST_ACTIVE;
-	n_sent = 0;
-	internal_call(&b, -1, 10000);
-	for (t = 10000; t < 15400; t += 100)
-		tick_acked(&b, t);
-	CHECK_EQ(b.ic.pages, 2);
-	CHECK_EQ(dect_cc_release(&b.side[0].link.cc), 0);
-	for (; t < 15900; t += 100) {
-		tick_acked(&b, t);
-		if (t == 15700) {
-			CHECK_EQ(b.side[0].link.cc.release_armed, 1);
-			hs_sends(&b, 1, com, sizeof(com));
-			CHECK_EQ(b.side[0].link.cc.release_armed, 0);
-			all_acked(&b);
+	for (key = 0; key < 2; key++) {
+		two_on_links(&b, 0);
+		b.prof[0].lce_ring_on_link = (uint8_t)key;
+		b.side[0].link.cc.state = DECT_CC_ST_ACTIVE;
+		n_sent = 0;
+		internal_call(&b, -1, 10000);
+		for (t = 10000; t < 15400; t += 100)
+			tick_acked(&b, t);
+		CHECK_EQ(b.ic.pages, 2);
+		CHECK_EQ(dect_cc_release(&b.side[0].link.cc), 0);
+		for (; t < 15900; t += 100) {
+			tick_acked(&b, t);
+			if (t == 15700) {
+				CHECK_EQ(b.side[0].link.cc.release_armed, 1);
+				hs_sends(&b, 1, com, sizeof(com));
+				CHECK_EQ(b.side[0].link.cc.release_armed, 0);
+				all_acked(&b);
+			}
+			CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);
+			CHECK_EQ(dect_cc_busy(&b.side[0].link.cc), 0);
 		}
-		CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);
-		CHECK_EQ(dect_cc_busy(&b.side[0].link.cc), 0);
+		dect_base_conn_down(&b, 1, 1);
+		CHECK_EQ(b.side[0].active, 0);
+		for (; t <= 16000; t += 100)
+			tick_acked(&b, t);
+		CHECK_EQ(b.ic.pages, 3);
+		for (i = 0; i < n_sent; i++)
+			CHECK_EQ(sent[i].prim, 0x0300);		/* nothing but pages: the base released nothing */
+		dect_base_conn_up(&b, 1, 16200);
+		CHECK_EQ(b.side[0].handle, 1);
+		hs_sends(&b, 1, resp, sizeof(resp));
+		CHECK_EQ(b.ic.st, DECT_BASE_IC_SETUP);
+		CHECK_EQ(b.ic.tside, 0);
+		tick_acked(&b, 16300);
+		b.side[0].link.cc.state = DECT_CC_ST_RINGING;
+		tick_acked(&b, 16400);
+		CHECK_EQ(b.ic.st, DECT_BASE_IC_RINGING);
+		log_all[0] = '\0';
 	}
-	dect_base_conn_down(&b, 1, 1);
-	CHECK_EQ(b.side[0].active, 0);
-	for (; t <= 16000; t += 100)
-		tick_acked(&b, t);
-	CHECK_EQ(b.ic.pages, 3);
-	for (i = 0; i < n_sent; i++)
-		CHECK_EQ(sent[i].prim, 0x0300);		/* nothing but pages: the base released nothing */
-	dect_base_conn_up(&b, 1, 16200);
-	CHECK_EQ(b.side[0].handle, 1);
-	hs_sends(&b, 1, resp, sizeof(resp));
-	CHECK_EQ(b.ic.st, DECT_BASE_IC_SETUP);
-	CHECK_EQ(b.ic.tside, 0);
-	tick_acked(&b, 16300);
-	b.side[0].link.cc.state = DECT_CC_ST_RINGING;
-	tick_acked(&b, 16400);
-	CHECK_EQ(b.ic.st, DECT_BASE_IC_RINGING);
 	log_all[0] = logged[0] = '\0';
 	n_sent = 0;
 }
 
 /*
- * As on the 7490 (2026-12-29, 21:32:52): DECT 1 has a call from outside on a link that knows it, DECT 2 calls DECT 1 meanwhile and
+ * As on the 7490 (2026-12-29, 21:32:52): a call from outside had rung DECT 1 over its own link, DECT 2 calls DECT 1 meanwhile and
  * waits, the far end hangs up. The internal call went out over the ending link and the {CC-RELEASE-COM} of the old call ended it.
+ * The same without lce.ring_on_link, where the link knows DECT 1 from its location registration.
  */
 static void test_an_internal_call_outlives_the_call_before(void)
 {
@@ -1167,43 +1330,61 @@ static void test_an_internal_call_outlives_the_call_before(void)
 	static const uint8_t resp[] = { 0x00, 0x71, 0x05, 0x07, 0x80, 0xa8, 0x03, 0x11, 0x22, 0x33, 0x44 };
 	struct dect_base b;
 	uint64_t t;
+	int key;
 
-	two_on_links(&b, -1);
-	rung_and_answered(&b, &b.main_link);
-	n_sent = 0;
-	internal_call(&b, 0, 10000);
-	for (t = 10000; t < 11000; t += 100)
+	for (key = 0; key < 2; key++) {
+		two_on_links(&b, -1);
+		b.prof[0].lce_ring_on_link = (uint8_t)key;
+		if (key) {
+			b.main_link.link.mm.adopted = -1;	/* a FRITZ!Fon C6 names itself nowhere */
+			b.last_handle[0] = 2;			/* handle 1 */
+			b.ring.now = 1;
+			dect_base_ring_tick(&b, 9000);
+			CHECK_EQ(b.ring.state, DECT_BASE_RING_DONE);
+			CHECK_EQ(b.main_link.link.cc.state, DECT_CC_ST_CALL_PRESENT);
+			CHECK_EQ(b.main_link.link.mm.adopted, 0);
+			b.main_link.link.cc.out_count = 0;
+			b.main_link.link.cc.state = DECT_CC_ST_ACTIVE;
+			b.ring.now = 0;
+		} else {
+			rung_and_answered(&b, &b.main_link);
+		}
+		n_sent = 0;
+		internal_call(&b, 0, 10000);
+		for (t = 10000; t < 11000; t += 100)
+			tick_acked(&b, t);
+		CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);		/* DECT 1 is busy */
+		CHECK_EQ(b.ic.pages, 1);
+		CHECK_EQ(dect_cc_release(&b.main_link.link.cc), 0);
+		for (; t < 11400; t += 100) {
+			tick_acked(&b, t);
+			CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);
+			CHECK_EQ(dect_cc_busy(&b.main_link.link.cc), 0);
+		}
+		hs_sends(&b, 1, com, sizeof(com));
+		all_acked(&b);
 		tick_acked(&b, t);
-	CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);		/* DECT 1 is busy */
-	CHECK_EQ(b.ic.pages, 1);
-	CHECK_EQ(dect_cc_release(&b.main_link.link.cc), 0);
-	for (; t < 11400; t += 100) {
-		tick_acked(&b, t);
+		CHECK_EQ(sent_prim, 0x0202);
+		tick_acked(&b, t + 10);
 		CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);
 		CHECK_EQ(dect_cc_busy(&b.main_link.link.cc), 0);
+		dect_base_conn_down(&b, 1, 1);
+		n_sent = 0;
+		for (; t <= 13000; t += 100)
+			tick_acked(&b, t);
+		CHECK_EQ(b.ic.pages, 2);			/* 3 s after the first */
+		CHECK_EQ(n_sent, 1u);
+		CHECK_EQ(sent[0].prim, 0x0300);
+		dect_base_conn_up(&b, 1, 13200);
+		hs_sends(&b, 1, resp, sizeof(resp));
+		CHECK_EQ(b.ic.st, DECT_BASE_IC_SETUP);
+		CHECK_EQ(b.ic.tside, -1);
+		tick_acked(&b, 13300);
+		b.main_link.link.cc.state = DECT_CC_ST_RINGING;
+		tick_acked(&b, 13400);
+		CHECK_EQ(b.ic.st, DECT_BASE_IC_RINGING);
+		log_all[0] = '\0';
 	}
-	hs_sends(&b, 1, com, sizeof(com));
-	all_acked(&b);
-	tick_acked(&b, t);
-	CHECK_EQ(sent_prim, 0x0202);
-	tick_acked(&b, t + 10);
-	CHECK_EQ(b.ic.st, DECT_BASE_IC_PAGING);
-	CHECK_EQ(dect_cc_busy(&b.main_link.link.cc), 0);
-	dect_base_conn_down(&b, 1, 1);
-	n_sent = 0;
-	for (; t <= 13000; t += 100)
-		tick_acked(&b, t);
-	CHECK_EQ(b.ic.pages, 2);			/* 3 s after the first */
-	CHECK_EQ(n_sent, 1u);
-	CHECK_EQ(sent[0].prim, 0x0300);
-	dect_base_conn_up(&b, 1, 13200);
-	hs_sends(&b, 1, resp, sizeof(resp));
-	CHECK_EQ(b.ic.st, DECT_BASE_IC_SETUP);
-	CHECK_EQ(b.ic.tside, -1);
-	tick_acked(&b, 13300);
-	b.main_link.link.cc.state = DECT_CC_ST_RINGING;
-	tick_acked(&b, 13400);
-	CHECK_EQ(b.ic.st, DECT_BASE_IC_RINGING);
 	log_all[0] = logged[0] = '\0';
 	n_sent = 0;
 }
@@ -1356,16 +1537,18 @@ int main(void)
 	test_a_pending_release_stays_with_its_link();
 	test_a_pending_release_ends_with_its_link();
 	test_the_call_key_is_not_sent_again();
-	test_a_promoted_side_link_leaves_the_release_behind();
+	test_ring_on_link_leaves_an_ended_calls_link();
+	test_ring_on_link_leaves_the_release_behind();
+	test_no_call_over_a_link_that_is_ending();
 	test_an_internal_call_outlives_the_call_before();
 	test_an_internal_call_outlives_a_call_on_a_side_link();
-	test_the_end_of_a_call_moves_with_its_link();
-	test_no_call_over_a_link_that_is_ending();
 	test_a_call_that_ended_since_the_tick_counts();
 	test_no_call_between_the_release_and_the_link_down();
 	test_no_call_while_the_release_waits();
 	test_a_side_ring_outlives_the_call_before();
 	test_a_release_com_after_the_limit();
+	test_the_end_of_a_call_moves_with_its_link();
+	test_a_promoted_side_link_leaves_the_release_behind();
 	test_progress_in_band_follows_the_profile();
 	test_suota_answer_once_with_exact_bytes();
 	test_suota_answer_on_a_side_link();
