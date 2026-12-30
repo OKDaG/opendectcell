@@ -631,6 +631,69 @@ static void test_no_call_between_the_release_and_the_link_down(void)
 	n_sent = 0;
 }
 
+/* The base has paged DECT 1 up for a notice, on the link on that party, and releases the link at 10000: the 0x0202 is out. */
+static void notice_released(struct dect_base *b, int target)
+{
+	two_on_links(b, target);
+	b->tu.in_round = 1;
+	b->tu.target = 0;
+	b->tu.answered = 1;
+	b->tu.st = DECT_BASE_TIME_SENT;
+	b->tu.sent_at = 9900;
+	n_sent = 0;
+	dect_base_time_tick(b, 10000);
+	CHECK_EQ(n_sent, 1u);
+	CHECK_EQ(sent[0].prim, 0x0202);
+	CHECK_EQ(sent[0].param[0], 1);
+	CHECK(b->tu.st != DECT_BASE_TIME_SENT);
+}
+
+/*
+ * The chip has not reported that link down yet: no {CC-SETUP} over it, main link or side link, not from an internal call and
+ * not from a side ring. The next page goes out when the link is down; if it stays up, the call goes over it after 6 s.
+ */
+static void test_no_call_over_a_link_released_after_a_notice(void)
+{
+	enum { INTERNAL_MAIN, INTERNAL_SIDE, SIDE_RING, CASES };
+	struct dect_base b;
+	struct dect_base_link *bl;
+	struct dect_base_call *c;
+	uint64_t t;
+	int n, target, stays;
+
+	for (n = 0; n < 2 * CASES; n++) {
+		target = n % CASES == INTERNAL_MAIN ? -1 : 0;
+		stays = n >= CASES;
+		notice_released(&b, target);
+		bl = dect_base_party_link(&b, target);
+		c = NULL;
+		if (n % CASES == SIDE_RING) {
+			c = dect_base_call_new(&b);
+			c->id = 7;
+			dect_base_side_ring_start(&b, c, 0, 10000);
+		} else {
+			internal_call(&b, target < 0 ? 0 : -1, 10000);
+		}
+		for (t = 10000; t < 10000 + (stays ? DECT_BASE_RELEASE_SENT_MS : 500); t += 100) {
+			tick_acked(&b, t);
+			CHECK(link_of_1(&b) == bl && !dect_cc_busy(&bl->link.cc));
+		}
+		if (stays) {
+			tick_acked(&b, t);
+			CHECK(dect_cc_busy(&bl->link.cc));
+		} else {
+			dect_base_conn_down(&b, 1, 1);
+			for (; t <= 13000; t += 100)
+				tick_acked(&b, t);
+			CHECK_EQ(c ? c->pages : b.ic.pages, 2);		/* at 10 and 13 s */
+			CHECK(c ? c->party == DECT_BASE_PARTY_PAGING : b.ic.st == DECT_BASE_IC_PAGING);
+		}
+		log_all[0] = '\0';
+	}
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+}
+
 /*
  * DECT 1 has hung up, and the base's answer is not acknowledged yet: the 0x0202 waits for that, longer than the link rests after
  * the call. The internal call does not go over the link before the 0x0202 either.
@@ -1189,6 +1252,7 @@ int main(void)
 	test_no_call_over_a_link_that_is_ending();
 	test_a_call_that_ended_since_the_tick_counts();
 	test_no_call_between_the_release_and_the_link_down();
+	test_no_call_over_a_link_released_after_a_notice();
 	test_no_call_while_the_release_waits();
 	test_a_side_ring_outlives_the_call_before();
 	test_a_release_com_after_the_limit();
