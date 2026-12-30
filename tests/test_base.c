@@ -365,11 +365,13 @@ static void fake_located(void *state)
 	s->sent = 0;
 }
 
+static uint8_t fake_heard[8];		/* the last octets of what it heard, by s->rx */
+
 static const char *fake_rx(void *state, const uint8_t *msg, size_t len)
 {
 	struct fake_state *s = state;
 
-	s->rx++;
+	fake_heard[s->rx++ % sizeof(fake_heard)] = msg[len - 1u];
 	if (len != 5 || msg[2] != 0x7b)
 		return NULL;
 	if (msg[4] == 0x01)
@@ -656,12 +658,12 @@ static void hs_proves(struct dect_base *b, uint8_t h, struct dect_link *l, const
 
 /*
  * With auth_first a module hears and says nothing before the handset has proved its key. What the handset said before is
- * held, one message, and heard first after the proof; the module's news ask for the proof on a link without a call.
+ * held and heard first after the proof; the module's news ask for the proof on a link without a call.
  */
 static void test_vendor_module_waits_for_the_proof(void)
 {
 	static const uint8_t uak[16] = { 1, 2, 3 }, wrong[16] = { 9 };
-	static const uint8_t second[] = { 0x64, 0x62, 0x7b, 0x01, 0x02 };
+	static const uint8_t plain[] = { 0x64, 0x62 };
 	struct dect_base b;
 	struct dect_link *l;
 	struct fake_state *s = vendor_fake(&b, 0);
@@ -695,7 +697,8 @@ static void test_vendor_module_waits_for_the_proof(void)
 		CHECK_EQ(s->rx | s->polls, 0u);
 		CHECK_EQ(next_tx(l), DECT_MM_AUTHENTICATION_REQUEST);
 		CHECK_EQ(l->mm.cipher_state, DECT_MM_CIPHER_WAIT_REPLY);
-		hs_sends(&b, h, second, sizeof(second));	/* one is held, no more */
+		hs_sends(&b, h, plain, sizeof(plain));	/* no escape: not held */
+		CHECK_EQ(l->vendor_held_n, 1u);
 		dect_base_vendor_tick(&b, 200);
 		CHECK_EQ(next_tx(l), 0u);
 		CHECK_EQ(s->rx | s->polls, 0u);
@@ -762,6 +765,62 @@ static void test_vendor_module_waits_for_the_proof(void)
 	CHECK_EQ(l->mm.cipher_state, DECT_MM_CIPHER_NONE);
 	log_all[0] = logged[0] = '\0';
 	n_sent = 0;
+}
+
+/*
+ * Before the proof the handset opens something of its own and then acknowledges what the module said on the link before (a
+ * FRITZ!Fon C6: a {CC-SETUP} with an escape, then the acknowledgement; 7490, 2026-12-30). Both reach the module, in this order,
+ * and nothing is said again. More than DECT_LINK_VENDOR_HELD are not kept, the oldest go.
+ */
+static void test_vendor_module_hears_an_early_acknowledgement(void)
+{
+	static const uint8_t uak[16] = { 1, 2, 3 };
+	struct dect_base b;
+	struct dect_link *l = &b.main_link.link;
+	struct fake_state *s = vendor_fake(&b, 0);
+	uint8_t other[] = { 0x64, 0x62, 0x7b, 0x01, 0x27 };
+	unsigned k, many;
+
+	for (many = 0; many < 2u; many++) {
+		vendor_base(&b, 1);
+		b.cfg.auth_first = 1;
+		memcpy(b.rec.uak, uak, sizeof(uak));
+		b.rec.uak_valid = 1;
+		dect_base_conn_down(&b, 1, 0);
+		dect_base_conn_up(&b, 1, 0);
+		dect_link_set_tx_log(l, tx_keep, NULL);
+		CHECK_EQ(dect_mm_adopt(&l->mm, vendor_a, sizeof(vendor_a)), 1);
+		dect_base_vendor_tick(&b, 100);
+		s->due = 1;				/* said on the link before, not acknowledged there */
+		for (k = 0; k < (many ? 6u : 1u); k++) {
+			other[4] = (uint8_t)(0x27u + k);
+			hs_sends(&b, 1, other, sizeof(other));
+		}
+		hs_sends(&b, 1, vendor_ack, sizeof(vendor_ack));
+		CHECK_EQ(s->rx | s->polls, 0u);		/* nothing before the proof */
+		CHECK_EQ(l->vendor_held_n, many ? DECT_LINK_VENDOR_HELD : 2u);
+		log_all[0] = '\0';
+		hs_proves(&b, 1, l, uak);
+		CHECK_EQ(l->mm.authenticated, 1u);
+		CHECK_EQ(l->vendor_held_n, 0u);
+		CHECK_EQ(s->rx, many ? DECT_LINK_VENDOR_HELD + 1u : 3u);	/* and the proof itself */
+		if (many) {
+			CHECK_EQ(fake_heard[0], 0x2au);
+			CHECK_EQ(fake_heard[2], 0x2cu);
+			CHECK_EQ(fake_heard[3], 0x02u);
+		} else {
+			CHECK_EQ(fake_heard[0], 0x27u);
+			CHECK_EQ(fake_heard[1], 0x02u);
+		}
+		CHECK_EQ(s->due, 0u);
+		l->lapc.outstanding = 0;
+		dect_base_drain(&b, -1, 300);
+		dect_base_vendor_tick(&b, 300);
+		CHECK(strstr(log_all, "the news sent") == NULL);
+	}
+	log_all[0] = logged[0] = '\0';
+	n_sent = 0;
+	tx_count = 0;
 }
 
 /* The round that paged a handset up keeps its link while the module is busy, but not for ever. */
@@ -839,6 +898,7 @@ int main(void)
 	test_vendor_module_waits_its_turn();
 	test_vendor_module_leaves_room();
 	test_vendor_module_waits_for_the_proof();
+	test_vendor_module_hears_an_early_acknowledgement();
 	test_vendor_module_pages_once();
 	test_vendor_module_keeps_the_link();
 	test_vendor_module_on_a_side_link();

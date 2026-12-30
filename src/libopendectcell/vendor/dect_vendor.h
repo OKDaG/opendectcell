@@ -46,8 +46,8 @@ struct dect_vendor_ops {
 	 * handling: radio data, not to be trusted. A word for the log if it was
 	 * the module's, else NULL. With struct dect_base_cfg.auth_first the
 	 * base calls rx and poll only once the handset has proved its key on
-	 * this link; one message with an <<ESCAPE-TO-PROPRIETARY>> from before
-	 * is held and comes first.
+	 * this link; the last DECT_LINK_VENDOR_HELD (dect_link.h) with an
+	 * <<ESCAPE-TO-PROPRIETARY>> from before are held and come first.
 	 */
 	const char *(*rx)(void *state, const uint8_t *msg, size_t len);
 	/*

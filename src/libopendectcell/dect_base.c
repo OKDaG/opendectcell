@@ -3533,7 +3533,7 @@ static int vendor_prove(struct dect_base *b, struct dect_link *l, uint64_t now)
 	}
 	if (l->vendor_asked)
 		return l->mm.cipher_state == DECT_MM_CIPHER_WAIT_REPLY;
-	if ((!l->vendor_held_len && !vendor_busy(b, i)) || !vendor_of(b, i) ||
+	if ((!l->vendor_held_n && !vendor_busy(b, i)) || !vendor_of(b, i) ||
 	    l->mm.cipher_state != DECT_MM_CIPHER_NONE ||
 	    (l->mm.peer_cap.present && !l->mm.stats.located))
 		return 0;
@@ -3566,14 +3566,34 @@ static void vendor_hear(struct dect_base *b, int i, const uint8_t *msg,
 /* May the module hear and answer the handset on link l? Then it hears first what was held. */
 static int vendor_open(struct dect_base *b, struct dect_link *l)
 {
-	size_t n = l->vendor_held_len;
+	unsigned k, n = l->vendor_held_n;
 
 	if (!dect_base_call_auth_ok(b, l))
 		return 0;
-	l->vendor_held_len = 0;
-	if (n)
-		vendor_hear(b, l->mm.adopted, l->vendor_held, n);
+	l->vendor_held_n = 0;
+	for (k = 0; k < n; k++)
+		vendor_hear(b, l->mm.adopted, l->vendor_held[k], l->vendor_held_len[k]);
 	return 1;
+}
+
+/*
+ * A message from before the proof is kept for vendor_open(). There can be
+ * more than one: a FRITZ!Fon C6 opens a call with an escape in its {CC-SETUP}
+ * and acknowledges the module's message of the link before right after it
+ * (observed on hardware 2026-12-30, FRITZ!Box 7490). With all places taken
+ * the oldest goes.
+ */
+static void vendor_hold(struct dect_link *l, const uint8_t *msg, size_t len)
+{
+	if (len > sizeof(l->vendor_held[0]))
+		return;
+	if (l->vendor_held_n == DECT_LINK_VENDOR_HELD) {
+		l->vendor_held_n--;
+		memmove(l->vendor_held[0], l->vendor_held[1], sizeof(l->vendor_held) - sizeof(l->vendor_held[0]));
+		memmove(l->vendor_held_len, l->vendor_held_len + 1, sizeof(l->vendor_held_len) - sizeof(l->vendor_held_len[0]));
+	}
+	memcpy(l->vendor_held[l->vendor_held_n], msg, len);
+	l->vendor_held_len[l->vendor_held_n++] = (uint16_t)len;
 }
 
 /* The next message of the module of the handset that link l has adopted. */
@@ -3612,13 +3632,10 @@ static void vendor_rx(struct dect_base *b, struct dect_link *l,
 	if (!ops || !ops->rx || !ind->nwk_len)
 		return;
 	if (!vendor_open(b, l)) {
-		/* one message that may be the vendor's waits for the proof, a second one is dropped */
-		if (!l->vendor_held_len && ind->nwk_len <= sizeof(l->vendor_held) &&
-		    dect_nwk_parse(ind->nwk, ind->nwk_len, &h, &ies, &ies_len) >= 0 &&
-		    dect_nwk_find_ie(ies, ies_len, DECT_IE_ESCAPE_TO_PROPRIETARY, &n)) {
-			memcpy(l->vendor_held, ind->nwk, ind->nwk_len);
-			l->vendor_held_len = ind->nwk_len;
-		}
+		/* what may be the vendor's waits for the proof */
+		if (dect_nwk_parse(ind->nwk, ind->nwk_len, &h, &ies, &ies_len) >= 0 &&
+		    dect_nwk_find_ie(ies, ies_len, DECT_IE_ESCAPE_TO_PROPRIETARY, &n))
+			vendor_hold(l, ind->nwk, ind->nwk_len);
 		(void)vendor_prove(b, l, now);
 		return;
 	}
